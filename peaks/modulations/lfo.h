@@ -540,7 +540,8 @@ enum AttractorType {
 //              (above ~4.2, with periodic windows), to 8.
 //   Halvorsen: viewing angle around its (1, 1, 1) symmetry axis, 0 to 120
 //              degrees. Channel 2 views it from 90 degrees further around.
-//   Thomas:    b from 0.30 (limit cycle) to 0.05 (chaotic random walk).
+//   Thomas:    b from 0.19 (chaotic), through periodic windows, to 0.05
+//              (chaotic random walk).
 // In split mode, knob 4 is not available and a fixed default is used.
 //
 // Channel 1 outputs x; channel 2 outputs z (Lorenz) or y (Rossler, Thomas).

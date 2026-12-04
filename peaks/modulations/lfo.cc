@@ -832,12 +832,14 @@ const int32_t kHalvorsenA = FIX24(1.4);
 
 // Thomas: dx/dt = sin(y) - bx, dy/dt = sin(z) - by, dz/dt = sin(x) - bz
 // b goes from kThomasBMax to kThomasBMax - kThomasBRange. In the true system:
-// b >= 0.23: a single limit cycle; 0.19-0.22: long irregular cycles;
-// 0.18: chaotic; 0.11-0.17: mostly periodic windows; b <= 0.10: chaotic
-// random walk across the lattice, with a range growing as ~0.7/b.
+// 0.18-0.19: chaotic; 0.11-0.175: periodic windows (3-, 5-peak...) and
+// chaotic bands; b <= 0.10: chaotic random walk across the lattice, with a
+// range growing as ~0.7/b. Above ~0.20, the orbit is a limit cycle (or a
+// short periodic one) confined to one lattice cell: a small wave offset
+// from zero, nearly the same across b > 0.22, hence excluded.
 // The state is bounded by 1/b, so it cannot diverge.
-const int64_t kThomasBMax = FIX24(0.30);
-const int64_t kThomasBRange = FIX24(0.25);
+const int64_t kThomasBMax = FIX24(0.19);
+const int64_t kThomasBRange = FIX24(0.14);
 // Converts an 8.24 angle in radians to a 32-bit phase: 2^32 / (2 pi) / 2^24,
 // scaled by 2^16.
 const int64_t kThomasRadiansToPhase = 2670177;
@@ -855,8 +857,8 @@ const uint32_t kAttractorTimePerCycle[ATTRACTOR_LAST] = {
   238,   // Lorenz (at rho = 28)
   1480,  // Rossler
   252,   // Halvorsen
-  3346,  // Thomas, at b = 0.175. Between 0.7x and 1.3x elsewhere: the
-         // number of peaks per loop changes with the regime.
+  2790,  // Thomas: median across knob 4. Between 0.75x and 1.3x at any one
+         // setting: the number of peaks per loop changes with the regime.
 };
 
 // Samples per integration step, as a power of two: a Heun step is too
@@ -876,7 +878,7 @@ const uint8_t kShapeUpdatePeriod = 8;
 // c = 4.7); Lorenz and Thomas stay accurate up to 0.045 and 0.18. Only
 // Rossler reaches its limit, in the top ~16% of the rate knob, where it
 // levels off at ~41 Hz. At full rate, the others take steps of ~0.013
-// (Lorenz, Halvorsen) and 0.175 (Thomas).
+// (Lorenz, Halvorsen) and 0.145 (Thomas).
 const int32_t kAttractorMaxStep[ATTRACTOR_LAST] = {
   FIX24(0.045),
   FIX24(0.02),
@@ -897,7 +899,7 @@ const uint16_t Lorenz::kDefaultShape[ATTRACTOR_LAST] = {
   9830,   // Lorenz: rho = 28
   65535,  // Rossler: c = 8
   0,      // Halvorsen: 0 degrees
-  31457,  // Thomas: b = 0.18
+  4681,   // Thomas: b = 0.18
 };
 
 // Arithmetic below uses 32-bit operands with 64-bit products (a single
@@ -1091,9 +1093,8 @@ void Lorenz::UpdateOutputScaling() {
 
     default:
       // Thomas: half-range ~0.7/b in the chaotic random walk (b <= 0.10),
-      // at most 4.8 otherwise. At b > ~0.22 the orbit is a limit cycle
-      // confined to one lattice cell, e.g. x in [1.5, 2.9] at b = 0.3, so
-      // the output is periodic with a positive offset.
+      // at most 4.8 otherwise. A few periodic windows (e.g. b = 0.128,
+      // 0.073) are confined to one lattice cell, and come out offset.
       output_center_ = 0;
       if (thomas_b_ < FIX24(0.7 / 4.8)) {
         // kOutputSpan * b / 0.7, b in 16.16 (32-bit division only).
