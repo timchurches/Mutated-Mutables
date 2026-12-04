@@ -946,7 +946,8 @@ const int64_t kOutputSpan = 30500;
 // Arithmetic below uses 32-bit operands with 64-bit products (a single
 // SMULL on Cortex-M3), instead of full 64 x 64-bit multiplies, which cost
 // about twice as much. State is 8.24; derivatives are 12.20 (+/-2048: the
-// largest seen are ~1200, Lorenz dy at rho = 45 and Rossler dz at c = 8).
+// largest seen are ~1200, Lorenz dY in transients at rho = 250, and Rossler
+// dz at the top of knob 4).
 
 // a * b with a, b in 8.24, result in 12.20.
 static inline int32_t Mul28(int32_t a, int32_t b) {
