@@ -535,7 +535,9 @@ enum AttractorType {
 //
 // Controls: knob 1 rate, knob 2 attractor type. In full control mode, knob 3
 // sets the output level and knob 4 the "shape" parameter of each attractor:
-//   Lorenz:    rho from 25 (sparse lobe switching) to 45 (busy, wide).
+//   Lorenz:    rho from 28 to 250 (exponential): classic two-lobe chaos,
+//              then faster lobe switching, periodic windows (~100, ~126,
+//              147-166), near-alternation, and from ~230 a simple cycle.
 //   Rossler:   c from 2.5 (period 1), through period doubling and chaos
 //              (above ~4.2, with periodic windows), to 8.
 //   Halvorsen: a from 2.2 (3-peak repeating pattern), through 4- to 7-peak
@@ -642,7 +644,7 @@ class Lorenz {
   uint16_t shape_;  // Value the parameters were computed from.
   uint16_t target_shape_;  // Latest knob 4 value.
   uint8_t shape_update_countdown_;  // Blocks until the next update allowed.
-  int32_t lorenz_rho_;
+  int32_t lorenz_rho_;  // rho / 16 (the state is stored at 1/16 scale).
   int32_t lorenz_dt_scale_;  // sqrt(28 / rho), 16.16: keeps the speed constant.
   int32_t rossler_c_;
   int32_t thomas_b_;

@@ -810,14 +810,53 @@ Plo::ComputeSampleFn Plo::compute_sample_fn_table_[] = {
 #define FIX24(x) static_cast<int64_t>((x) * (1 << 24))
 
 // Lorenz: dx/dt = s (y - x), dy/dt = x (rho - z) - y, dz/dt = xy - bz
-// rho goes from 25 to 45. Below ~24.7 the system decays to a fixed point.
+// The state is stored at 1/16 scale (X = x / 16...):
+// dX/dt = s (Y - X), dY/dt = X (rho - 16Z) - Y, dZ/dt = 16XY - bZ.
+// At large rho, the transient after a reset or a quick turn of knob 4 takes
+// z to ~480 and dy/dt to ~19000, i.e. 30 and 1200 at 1/16 scale, within the
+// 8.24 state and 12.20 derivative ranges.
+// rho goes from 28 to 250 along an exponential curve. In the true system:
+// 28-60: classic two-lobe chaos, with stays of up to ~15 loops in a lobe;
+// 60-95: chaos switching lobes after 1-4 loops; periodic windows at ~100
+// and ~126.5; 147-166: periodic, 2 loops in each lobe; 180-215: chaos,
+// nearly always alternating lobes; from ~230: a simple symmetric cycle.
 const int32_t kLorenzSigma = 10;  // integer
 const int32_t kLorenzBeta = FIX24(8.0 / 3.0);
-const int64_t kLorenzRhoMin = FIX24(25.0);
-const int64_t kLorenzRhoRange = FIX24(20.0);
 // The loop frequency grows as ~sqrt(rho): time is scaled by
-// sqrt(kLorenzRhoReference / rho) to keep it independent of rho.
+// sqrt(kLorenzRhoReference / rho) to keep it roughly independent of rho.
 const int32_t kLorenzRhoReference = 28;
+
+// rho / 16 (8.24), and output scaling (gains for the 1/16-scale state, z
+// center at 1/16 scale), at 17 knob 4 positions: rho = 28 (250 / 28)^knob.
+// Fitted to accurate (RK4) simulations: the output range is the envelope
+// over the neighbouring positions, with an 8% margin, so that interpolated
+// settings and the edges of periodic windows do not clip.
+struct LorenzShape {
+  int32_t rho;
+  int32_t x_gain;
+  int32_t z_center;
+  int32_t z_gain;
+};
+
+const LorenzShape kLorenzShape[17] = {
+  {FIX24(1.7500), 22045, FIX24(1.7549), 18159},  // rho = 28.0
+  {FIX24(2.0066), 20275, FIX24(1.9894), 15779},  // rho = 32.1
+  {FIX24(2.3008), 18159, FIX24(2.3466), 13314},  // rho = 36.8
+  {FIX24(2.6382), 16614, FIX24(2.7424), 11750},  // rho = 42.2
+  {FIX24(3.0251), 15428, FIX24(3.0523), 10448},  // rho = 48.4
+  {FIX24(3.4686), 14214, FIX24(3.5935),  9052},  // rho = 55.5
+  {FIX24(3.9772), 13397, FIX24(4.0552),  8168},  // rho = 63.6
+  {FIX24(4.5604), 11833, FIX24(4.8502),  7008},  // rho = 73.0
+  {FIX24(5.2291), 11344, FIX24(5.4440),  6248},  // rho = 83.7
+  {FIX24(5.9959), 10549, FIX24(6.1469),  5572},  // rho = 95.9
+  {FIX24(6.8751),  9917, FIX24(7.0945),  5026},  // rho = 110.0
+  {FIX24(7.8832),  9342, FIX24(8.2353),  4613},  // rho = 126.1
+  {FIX24(9.0391),  9342, FIX24(8.5417),  4856},  // rho = 144.6
+  {FIX24(10.3645),  7954, FIX24(11.3160),  3630},  // rho = 165.8
+  {FIX24(11.8843),  7537, FIX24(11.8054),  3415},  // rho = 190.2
+  {FIX24(13.6269),  7537, FIX24(12.1110),  3356},  // rho = 218.0
+  {FIX24(15.6250),  9348, FIX24(14.5832),  4753},  // rho = 250.0
+};
 
 // Rossler: dx/dt = -(y + z), dy/dt = x + ay, dz/dt = b + z (x - c)
 // c goes from 2.5 (period 1) to 8, through period doubling (~3.5, ~4) to
@@ -859,7 +898,8 @@ const int32_t kAttractorMinStep = 1 << 11;
 // the attractor's average peak rate on output 1 matching the LFO frequency.
 // Calibrated in simulation.
 const uint32_t kAttractorTimePerCycle[ATTRACTOR_LAST] = {
-  238,   // Lorenz (at rho = 28)
+  244,   // Lorenz: median across knob 4. 0.7x at rho > 200, where x
+         // alternates lobes on every loop (one maximum per 2 loops).
   1480,  // Rossler
   262,   // Halvorsen: median across knob 4 (0.6x-1.1x, slowest at a > 2)
   2790,  // Thomas: median across knob 4. Between 0.75x and 1.3x at any one
@@ -892,8 +932,9 @@ const int32_t kAttractorMaxStep[ATTRACTOR_LAST] = {
 };
 
 // Any state variable beyond this magnitude means the integration has
-// diverged (8.24 fixed point saturates at +/-128). Lorenz z reaches ~93 at
-// rho = 45.
+// diverged (8.24 fixed point saturates at +/-128). The largest are Lorenz
+// z / 16 (~30 in transients at rho = 250) and Thomas's random walk (~20 at
+// b = 0.05).
 const int64_t kAttractorLimit = FIX24(120.0);
 
 // Output levels are set so that the attractor spans about +/-kOutputSpan.
@@ -901,7 +942,7 @@ const int64_t kOutputSpan = 30500;
 
 /* static */
 const uint16_t Lorenz::kDefaultShape[ATTRACTOR_LAST] = {
-  9830,   // Lorenz: rho = 28
+  0,      // Lorenz: rho = 28
   65535,  // Rossler: c = 8
   59578,  // Halvorsen: a = 1.4
   4681,   // Thomas: b = 0.18
@@ -1026,11 +1067,15 @@ void Lorenz::ApplyShape(uint16_t value) {
   switch (attractor_) {
     case ATTRACTOR_LORENZ:
       {
-        lorenz_rho_ = kLorenzRhoMin + (kLorenzRhoRange * value >> 16);
+        const LorenzShape& a = kLorenzShape[value >> 12];
+        const LorenzShape& b = kLorenzShape[(value >> 12) + 1];
+        lorenz_rho_ = a.rho + static_cast<int32_t>(
+            static_cast<int64_t>(b.rho - a.rho) * (value & 0xfff) >> 12);
         // sqrt(28 / rho) in 16.16: 28 / rho in 2.30 (from 8.8 values, 32-bit
-        // division only), whose square root is in 1.15.
+        // division only), whose square root is in 1.15. lorenz_rho_ is
+        // rho / 16 in 8.24, i.e. rho in 8.8 after >> 12.
         uint32_t ratio = (static_cast<uint32_t>(kLorenzRhoReference << 8)
-            << 18) / static_cast<uint32_t>(lorenz_rho_ >> 16) << 12;
+            << 18) / static_cast<uint32_t>(lorenz_rho_ >> 12) << 12;
         lorenz_dt_scale_ = static_cast<int32_t>(SquareRoot(ratio) << 1);
       }
       break;
@@ -1052,15 +1097,19 @@ void Lorenz::UpdateOutputScaling() {
   // accurate (RK4) simulations of each system.
   switch (attractor_) {
     case ATTRACTOR_LORENZ:
-      if (!voice_) {
-        // x in +/-(0.42 rho + 8).
-        output_center_ = 0;
-        output_gain_ = SpanGain(lorenz_rho_, FIX24(0.42), FIX24(8.0));
-      } else {
-        // z centered on 0.94 rho - 1.3, half-range 0.82 rho + 0.5.
-        output_center_ = static_cast<int32_t>(
-            (FIX24(0.94) * lorenz_rho_ >> 24) - FIX24(1.3));
-        output_gain_ = SpanGain(lorenz_rho_, FIX24(0.82), FIX24(0.5));
+      {
+        // Interpolated from kLorenzShape.
+        const LorenzShape& a = kLorenzShape[shape_ >> 12];
+        const LorenzShape& b = kLorenzShape[(shape_ >> 12) + 1];
+        int32_t fraction = shape_ & 0xfff;
+        if (!voice_) {
+          output_center_ = 0;
+          output_gain_ = a.x_gain + ((b.x_gain - a.x_gain) * fraction >> 12);
+        } else {
+          output_center_ = a.z_center + static_cast<int32_t>(
+              static_cast<int64_t>(b.z_center - a.z_center) * fraction >> 12);
+          output_gain_ = a.z_gain + ((b.z_gain - a.z_gain) * fraction >> 12);
+        }
       }
       break;
 
@@ -1137,8 +1186,9 @@ void Lorenz::Derivatives(const int32_t* s, int32_t* d) const {
 
     default:
       d[0] = ((y >> 4) - (x >> 4)) * kLorenzSigma;
-      d[1] = Mul28(x, lorenz_rho_ - z) - (y >> 4);
-      d[2] = Mul28(x, y) - Mul28(kLorenzBeta, z);
+      // 1/16-scale state (see kLorenzShape): lorenz_rho_ is rho / 16.
+      d[1] = (Mul28(x, lorenz_rho_ - z) << 4) - (y >> 4);
+      d[2] = (Mul28(x, y) << 4) - Mul28(kLorenzBeta, z);
       break;
   }
 }
