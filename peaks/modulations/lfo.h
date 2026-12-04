@@ -523,6 +523,141 @@ class Plo {
   DISALLOW_COPY_AND_ASSIGN(Plo);
 };
 
+enum AttractorType {
+  ATTRACTOR_LORENZ,
+  ATTRACTOR_ROSSLER,
+  ATTRACTOR_HALVORSEN,
+  ATTRACTOR_THOMAS,
+  ATTRACTOR_LAST
+};
+
+// Chaotic attractor modulation source (Lorenz, Rossler, Halvorsen, Thomas).
+//
+// Controls: knob 1 rate, knob 2 attractor type. In full control mode, knob 3
+// sets the output level and knob 4 the "shape" parameter of each attractor.
+// For all of them, knob 4 goes from a simple repeating pattern (fully left)
+// to full chaos (fully right):
+//   Lorenz:    rho from 250 to 28 (exponential): a simple symmetric cycle,
+//              near-alternation of the lobes, a periodic window (2 loops in
+//              each lobe, 147-166), faster then slower lobe switching, and
+//              classic two-lobe chaos.
+//   Rossler:   c from 2.5 (period 1), through period doubling (2, 4), to
+//              chaos (above ~4.2, with periodic windows), up to 7.5.
+//   Halvorsen: a from 2.2 (3-peak repeating pattern), through 6-peak
+//              patterns, to chaos (below ~1.55), down to 1.3.
+//   Thomas:    b from 0.175 (3-peak repeating pattern), through chaotic
+//              bands and periodic windows, to 0.05 (chaotic random walk).
+// In split mode, knob 4 is not available: it is set fully right.
+//
+// Channel 1 outputs x; channel 2 outputs z (Lorenz) or y (Rossler, Thomas).
+// Halvorsen is viewed along its (1, 1, 1) symmetry axis, channel 2 from 90
+// degrees further around: the two outputs are uncorrelated.
+// A rising gate resets the attractor to its initial conditions.
+class Lorenz {
+ public:
+  Lorenz() { }
+  ~Lorenz() { }
+
+  void Init();
+  void Process(const GateFlags* gate_flags, int16_t* out, size_t size);
+
+  void Configure(uint16_t* parameter, ControlMode control_mode) {
+    set_rate(parameter[0]);
+    AttractorType attractor = static_cast<AttractorType>(
+        parameter[1] * ATTRACTOR_LAST >> 16);
+    // The shape is set first, so that an attractor change applies it at once.
+    if (control_mode == CONTROL_MODE_HALF) {
+      set_level(65535);
+      set_shape(65535);  // Fully right: the most chaotic setting.
+    } else {
+      set_level(parameter[2]);
+      set_shape(parameter[3]);
+    }
+    set_attractor(attractor);
+  }
+
+  inline void set_rate(uint16_t rate) {
+    rate_ = rate;
+  }
+
+  inline void set_attractor(AttractorType attractor) {
+    if (attractor != attractor_) {
+      // State from one system can lie far outside the basin of another one,
+      // so restart from the new attractor's initial conditions.
+      attractor_ = attractor;
+      // Parameters and output scaling for the new attractor, before Reset(),
+      // which uses the scaling.
+      ApplyShape(target_shape_);
+      Reset();
+    }
+  }
+
+  inline void set_level(uint16_t level) {
+    level_ = level >> 1;
+  }
+
+  inline void set_voice(bool voice) {
+    if (voice != voice_) {
+      voice_ = voice;
+      UpdateOutputScaling();
+    }
+  }
+
+  // Sets the knob 4 parameter (see above). Applied by Process(), at most
+  // every kShapeUpdatePeriod blocks: recomputing the parameters and output
+  // scaling costs ~500 cycles, and the pot scanning can deliver a new value
+  // on every block while the knob turns.
+  inline void set_shape(uint16_t value) {
+    target_shape_ = value;
+  }
+
+ private:
+  // Restarts from the initial conditions (gate, attractor change, runaway).
+  void Reset();
+  // Output sample for the current state, scaled and with level applied.
+  int16_t ComputeSample() const;
+  void ApplyShape(uint16_t value);
+  void UpdateOutputScaling();
+  // Time derivatives of the current attractor at state s (8.24), as 12.20.
+  void Derivatives(const int32_t* s, int32_t* d) const;
+  // One integration step; returns false if the state runs away.
+  bool Step(int32_t dt);
+
+  // State variables, signed 8.24 fixed point.
+  int32_t x_, y_, z_;
+  // Elapsed integration time not yet applied to the state (8.24).
+  int32_t dt_accumulator_;
+  uint16_t rate_;
+  int32_t level_;
+  // Output interpolation: a linear ramp from ramp_start_ to sample_ (the
+  // sample for the current state).
+  int16_t sample_;
+  int16_t ramp_start_;
+  uint8_t ramp_position_;
+  uint8_t step_counter_;  // Samples since the last step slot.
+  AttractorType attractor_;
+  bool voice_;
+
+  // Attractor parameters, 8.24, derived from knob 4. Only those of the
+  // current attractor are up to date.
+  uint16_t shape_;  // Value the parameters were computed from.
+  uint16_t target_shape_;  // Latest knob 4 value.
+  uint8_t shape_update_countdown_;  // Blocks until the next update allowed.
+  int32_t lorenz_rho_;  // rho / 16 (the state is stored at 1/16 scale).
+  int32_t lorenz_dt_scale_;  // sqrt(28 / rho), 16.16: keeps the speed constant.
+  int32_t rossler_c_;
+  int32_t thomas_b_;
+  int32_t halvorsen_a_;
+
+  // Output = (state - center) * gain, or for Halvorsen, the dot product of
+  // the state with projection_ (coefficients include the gain).
+  int32_t output_center_;
+  int32_t output_gain_;
+  int32_t projection_[3];
+
+  DISALLOW_COPY_AND_ASSIGN(Lorenz);
+};
+
 }  // namespace peaks
 
 #endif  // PEAKS_MODULATIONS_LFO_H_

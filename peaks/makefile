@@ -53,6 +53,31 @@ TOOLCHAIN_PATH ?= /usr/local/arm-4.8.3/
 
 include stmlib/makefile.inc
 
+# The application must end before the calibration page: stmlib
+# Storage<0x801c000, 1> places calibration at 0x0801BC00-0x0801BFFF, but the
+# linker script lets the application grow to 112 KB. Flashing an oversized
+# image would erase the calibration data.
+# 97280 = 0x0801BC00 - 0x08004000 (application start)
+PEAKS_MAX_APP_SIZE = 97280
+
+# Checked before producing the .hex/.bin, so that make, make upload and
+# make wav are all covered. On failure, stale images are deleted so that an
+# old, valid-looking file cannot be flashed by mistake.
+$(TARGET_HEX) $(TARGET_BIN): | check_app_size
+
+.PHONY: check_app_size
+check_app_size: $(TARGET_ELF)
+	@size=$$($(TOOLCHAIN_BIN)arm-none-eabi-size $(TARGET_ELF) | \
+	  awk 'NR==2 {print $$1 + $$2}'); \
+	if [ $$size -gt $(PEAKS_MAX_APP_SIZE) ]; then \
+	  echo "ERROR: application is $$size bytes, max $(PEAKS_MAX_APP_SIZE):" \
+	       "flashing it would overwrite the calibration data."; \
+	  rm -f $(TARGET_HEX) $(TARGET_BIN); \
+	  exit 1; \
+	fi; \
+	echo "Application size OK: $$size of $(PEAKS_MAX_APP_SIZE) bytes" \
+	     "($$(( $(PEAKS_MAX_APP_SIZE) - $$size )) free)."
+
 # Rule for building the firmware update file
 wav:  $(TARGET_BIN)
 	python stm_audio_bootloader/fsk/encoder.py \

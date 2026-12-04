@@ -73,6 +73,7 @@ Processors::callbacks_table_[PROCESSOR_FUNCTION_LAST] = {
   REGISTER_PROCESSOR(WsmLfo)
   REGISTER_PROCESSOR(WsmLfo)
   REGISTER_PROCESSOR(Plo)
+  REGISTER_PROCESSOR(Lorenz)
 };
 
 void Processors::Init(uint8_t index) {
@@ -106,6 +107,8 @@ void Processors::Init(uint8_t index) {
   fmlfo_.Init();
   wsmlfo_.Init();
   plo_.Init();
+  lorenz_.Init();
+  lorenz_.set_voice(index == 1);
 
   control_mode_ = CONTROL_MODE_FULL;
   set_function(PROCESSOR_FUNCTION_ENVELOPE);

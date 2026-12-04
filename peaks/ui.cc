@@ -65,6 +65,7 @@ const ProcessorFunction Ui::function_table_[FUNCTION_LAST][2] = {
   { PROCESSOR_FUNCTION_WSMLFO, PROCESSOR_FUNCTION_WSMLFO },
   { PROCESSOR_FUNCTION_RWSMLFO, PROCESSOR_FUNCTION_RWSMLFO },
   { PROCESSOR_FUNCTION_PLO, PROCESSOR_FUNCTION_PLO },
+  { PROCESSOR_FUNCTION_LORENZ, PROCESSOR_FUNCTION_LORENZ },
   
   { PROCESSOR_FUNCTION_MINI_SEQUENCER, PROCESSOR_FUNCTION_MINI_SEQUENCER },
   { PROCESSOR_FUNCTION_MOD_SEQUENCER, PROCESSOR_FUNCTION_MOD_SEQUENCER },
@@ -194,6 +195,7 @@ inline void Ui::RefreshLeds() {
         case FUNCTION_WSMLFO:
         case FUNCTION_RWSMLFO:
         case FUNCTION_PLO:
+        case FUNCTION_LORENZ:
           leds_.set_pattern(2); // top LED-> 0 x 0 X
           break;
         // extended TAP functions
@@ -251,6 +253,9 @@ inline void Ui::RefreshLeds() {
       case FUNCTION_PLO:
         leds_.set_pattern(14); // top LED-> 0 x X X
         break;
+      case FUNCTION_LORENZ:
+        leds_.set_pattern(15); // top LED-> X x X X
+        break;
       // extended TAP functions
       case FUNCTION_MINI_SEQUENCER:
         leds_.set_pattern(5); // top LED-> X 0 x 0
@@ -304,6 +309,7 @@ inline void Ui::RefreshLeds() {
       case FUNCTION_WSMLFO:
       case FUNCTION_RWSMLFO:
       case FUNCTION_PLO:
+      case FUNCTION_LORENZ:
       case FUNCTION_MINI_SEQUENCER:
       case FUNCTION_MOD_SEQUENCER:
         {
@@ -469,6 +475,7 @@ void Ui::SetFunction(uint8_t index, Function f) {
     case FUNCTION_WSMLFO:
     case FUNCTION_RWSMLFO:
     case FUNCTION_PLO:
+    case FUNCTION_LORENZ:
       if (edit_mode_ == EDIT_MODE_SPLIT || edit_mode_ == EDIT_MODE_TWIN) {
         last_ext_lfo_function_[0] = last_ext_lfo_function_[1] = f;
       } else {
