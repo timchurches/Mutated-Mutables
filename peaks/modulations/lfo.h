@@ -527,13 +527,23 @@ enum AttractorType {
   ATTRACTOR_LORENZ,
   ATTRACTOR_ROSSLER,
   ATTRACTOR_HALVORSEN,
+  ATTRACTOR_THOMAS,
   ATTRACTOR_LAST
 };
 
-// Chaotic attractor modulation source (Lorenz, Rossler, Halvorsen).
-// Channel 1 outputs the x coordinate; channel 2 outputs z (Lorenz) or y
-// (Rossler, Halvorsen). A rising gate resets the attractor to its initial
-// conditions.
+// Chaotic attractor modulation source (Lorenz, Rossler, Halvorsen, Thomas).
+//
+// Controls: knob 1 rate, knob 2 attractor type. In full control mode, knob 3
+// sets the output level and knob 4 the "shape" parameter of each attractor:
+//   Lorenz:    rho from 25 (sparse lobe switching) to 45 (busy, wide).
+//   Rossler:   c from 2.5 (period 1) through period doubling to 8 (chaos).
+//   Halvorsen: viewing angle around its (1, 1, 1) symmetry axis, 0 to 120
+//              degrees. Channel 2 views it from 90 degrees further around.
+//   Thomas:    b from 0.30 (limit cycle) to 0.12 (chaotic random walk).
+// In split mode, knob 4 is not available and a fixed default is used.
+//
+// Channel 1 outputs x; channel 2 outputs z (Lorenz) or y (Rossler, Thomas).
+// A rising gate resets the attractor to its initial conditions.
 class Lorenz {
  public:
   Lorenz() { }
@@ -543,14 +553,14 @@ class Lorenz {
   void Process(const GateFlags* gate_flags, int16_t* out, size_t size);
 
   void Configure(uint16_t* parameter, ControlMode control_mode) {
-    // Knob 1: rate. Knob 2: attractor type.
-    // In full control mode, knob 3: output level.
     set_rate(parameter[0]);
     set_attractor_integer(parameter[1]);
     if (control_mode == CONTROL_MODE_HALF) {
       set_level(65535);
+      set_shape(kDefaultShape[attractor_]);
     } else {
       set_level(parameter[2]);
+      set_shape(parameter[3]);
     }
   }
 
@@ -564,6 +574,7 @@ class Lorenz {
       // so restart from the new attractor's initial conditions.
       attractor_ = attractor;
       Reset();
+      UpdateOutputScaling();
     }
   }
 
@@ -576,14 +587,27 @@ class Lorenz {
   }
 
   inline void set_voice(bool voice) {
-    voice_ = voice;
+    if (voice != voice_) {
+      voice_ = voice;
+      UpdateOutputScaling();
+    }
   }
 
+  // Sets the knob 4 parameter of all attractors (see above).
+  void set_shape(uint16_t value);
+
  private:
+  // Knob 4 position used in split mode for each attractor: rho = 28,
+  // c = 8, view along x, b = 0.18.
+  static const uint16_t kDefaultShape[ATTRACTOR_LAST];
+
   void Reset();
+  void ApplyShape(uint16_t value);
+  void UpdateOutputScaling();
   bool StepLorenz(int64_t dt);
   bool StepRossler(int64_t dt);
   bool StepHalvorsen(int64_t dt);
+  bool StepThomas(int64_t dt);
 
   // State variables, signed 8.24 fixed point.
   int32_t x_, y_, z_;
@@ -594,6 +618,20 @@ class Lorenz {
   int16_t previous_sample_;
   AttractorType attractor_;
   bool voice_;
+
+  // Attractor parameters, 8.24, derived from knob 4.
+  uint16_t shape_;
+  int32_t lorenz_rho_;
+  int32_t lorenz_dt_scale_;  // 28 / rho, 16.16: keeps the speed constant.
+  int32_t rossler_c_;
+  int32_t thomas_b_;
+  int32_t halvorsen_angle_;  // 32-bit phase, 0 to 1/3 turn.
+
+  // Output = (state - center) * gain, or for Halvorsen, the dot product of
+  // the state with projection_ (coefficients include the gain).
+  int32_t output_center_;
+  int32_t output_gain_;
+  int32_t projection_[3];
 
   DISALLOW_COPY_AND_ASSIGN(Lorenz);
 };
