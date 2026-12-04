@@ -828,7 +828,12 @@ const int64_t kRosslerCMin = FIX24(2.5);
 const int64_t kRosslerCRange = FIX24(5.5);
 
 // Halvorsen: dx/dt = -ax - 4y - 4z - y^2 (and cyclic permutations)
-const int32_t kHalvorsenA = FIX24(1.4);
+// a goes from kHalvorsenAMax to kHalvorsenAMax - kHalvorsenARange. In the
+// true system: a >= 2.6: 2-peak cycle; 1.85-2.55: 3- to 5-peak patterns;
+// 1.6-1.8: 6- to 7-peak patterns; 1.25-1.55: chaotic (with a periodic
+// window at 1.5). The size changes little. Below ~1.2, it diverges.
+const int64_t kHalvorsenAMax = FIX24(2.2);
+const int64_t kHalvorsenARange = FIX24(0.88);
 
 // Thomas: dx/dt = sin(y) - bx, dy/dt = sin(z) - by, dz/dt = sin(x) - bz
 // b goes from kThomasBMax to kThomasBMax - kThomasBRange. In the true system:
@@ -856,7 +861,7 @@ const int32_t kAttractorMinStep = 1 << 11;
 const uint32_t kAttractorTimePerCycle[ATTRACTOR_LAST] = {
   238,   // Lorenz (at rho = 28)
   1480,  // Rossler
-  252,   // Halvorsen
+  262,   // Halvorsen: median across knob 4 (0.6x-1.1x, slowest at a > 2)
   2790,  // Thomas: median across knob 4. Between 0.75x and 1.3x at any one
          // setting: the number of peaks per loop changes with the regime.
 };
@@ -898,7 +903,7 @@ const int64_t kOutputSpan = 30500;
 const uint16_t Lorenz::kDefaultShape[ATTRACTOR_LAST] = {
   9830,   // Lorenz: rho = 28
   65535,  // Rossler: c = 8
-  0,      // Halvorsen: 0 degrees
+  59578,  // Halvorsen: a = 1.4
   4681,   // Thomas: b = 0.18
 };
 
@@ -1033,8 +1038,7 @@ void Lorenz::ApplyShape(uint16_t value) {
       rossler_c_ = kRosslerCMin + (kRosslerCRange * value >> 16);
       break;
     case ATTRACTOR_HALVORSEN:
-      // 0 to 1/3 turn.
-      halvorsen_angle_ = value * 21845;
+      halvorsen_a_ = kHalvorsenAMax - (kHalvorsenARange * value >> 16);
       break;
     default:
       thomas_b_ = kThomasBMax - (kThomasBRange * value >> 16);
@@ -1073,21 +1077,19 @@ void Lorenz::UpdateOutputScaling() {
       break;
 
     case ATTRACTOR_HALVORSEN:
-      {
-        // Projection onto the plane perpendicular to (1, 1, 1), in which the
-        // attractor is centered and spans about +/-13.8 at any angle:
-        // p = cos(t) (2x - y - z) / sqrt(6) + sin(t) (y - z) / sqrt(2).
-        // Coefficients below are 2 / sqrt(6), 1 / sqrt(6), 1 / sqrt(2) times
-        // the gain (kOutputSpan / 13.8).
-        uint32_t phase = halvorsen_angle_;
-        if (voice_) {
-          phase += 1UL << 30;  // 90 degrees further around.
-        }
-        int32_t s = Interpolate1022(wav_sine, phase);
-        int32_t c = Interpolate1022(wav_sine, phase + (1UL << 30));
-        projection_[0] = 1805 * c >> 15;
-        projection_[1] = (-902 * c + 1563 * s) >> 15;
-        projection_[2] = (-902 * c - 1563 * s) >> 15;
+      // Projection onto the plane perpendicular to (1, 1, 1), in which the
+      // attractor is centered and spans about +/-13.8 (at a = 1.4; less at
+      // larger a). Channel 1: (2x - y - z) / sqrt(6); channel 2, 90 degrees
+      // further around: (y - z) / sqrt(2). Coefficients include the gain
+      // (kOutputSpan / 13.8), in 8.24 x 16 bits.
+      if (!voice_) {
+        projection_[0] = 1805;
+        projection_[1] = -902;
+        projection_[2] = -902;
+      } else {
+        projection_[0] = 0;
+        projection_[1] = 1563;
+        projection_[2] = -1563;
       }
       break;
 
@@ -1122,9 +1124,9 @@ void Lorenz::Derivatives(const int32_t* s, int32_t* d) const {
       break;
 
     case ATTRACTOR_HALVORSEN:
-      d[0] = -Mul28(kHalvorsenA, x) - (y >> 2) - (z >> 2) - Mul28(y, y);
-      d[1] = -Mul28(kHalvorsenA, y) - (z >> 2) - (x >> 2) - Mul28(z, z);
-      d[2] = -Mul28(kHalvorsenA, z) - (x >> 2) - (y >> 2) - Mul28(x, x);
+      d[0] = -Mul28(halvorsen_a_, x) - (y >> 2) - (z >> 2) - Mul28(y, y);
+      d[1] = -Mul28(halvorsen_a_, y) - (z >> 2) - (x >> 2) - Mul28(z, z);
+      d[2] = -Mul28(halvorsen_a_, z) - (x >> 2) - (y >> 2) - Mul28(x, x);
       break;
 
     case ATTRACTOR_THOMAS:

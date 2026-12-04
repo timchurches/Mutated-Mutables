@@ -538,13 +538,15 @@ enum AttractorType {
 //   Lorenz:    rho from 25 (sparse lobe switching) to 45 (busy, wide).
 //   Rossler:   c from 2.5 (period 1), through period doubling and chaos
 //              (above ~4.2, with periodic windows), to 8.
-//   Halvorsen: viewing angle around its (1, 1, 1) symmetry axis, 0 to 120
-//              degrees. Channel 2 views it from 90 degrees further around.
+//   Halvorsen: a from 2.2 (3-peak repeating pattern), through 4- to 7-peak
+//              patterns, to 1.32 (chaos).
 //   Thomas:    b from 0.19 (chaotic), through periodic windows, to 0.05
 //              (chaotic random walk).
 // In split mode, knob 4 is not available and a fixed default is used.
 //
 // Channel 1 outputs x; channel 2 outputs z (Lorenz) or y (Rossler, Thomas).
+// Halvorsen is viewed along its (1, 1, 1) symmetry axis, channel 2 from 90
+// degrees further around: the two outputs are uncorrelated.
 // A rising gate resets the attractor to its initial conditions.
 class Lorenz {
  public:
@@ -606,7 +608,7 @@ class Lorenz {
 
  private:
   // Knob 4 position used in split mode for each attractor: rho = 28,
-  // c = 8, 0 degrees, b = 0.18.
+  // c = 8, a = 1.4, b = 0.18.
   static const uint16_t kDefaultShape[ATTRACTOR_LAST];
 
   // Restarts from the initial conditions (gate, attractor change, runaway).
@@ -644,7 +646,7 @@ class Lorenz {
   int32_t lorenz_dt_scale_;  // sqrt(28 / rho), 16.16: keeps the speed constant.
   int32_t rossler_c_;
   int32_t thomas_b_;
-  int32_t halvorsen_angle_;  // 32-bit phase, 0 to 1/3 turn.
+  int32_t halvorsen_a_;
 
   // Output = (state - center) * gain, or for Halvorsen, the dot product of
   // the state with projection_ (coefficients include the gain).
