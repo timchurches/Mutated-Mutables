@@ -523,6 +523,81 @@ class Plo {
   DISALLOW_COPY_AND_ASSIGN(Plo);
 };
 
+enum AttractorType {
+  ATTRACTOR_LORENZ,
+  ATTRACTOR_ROSSLER,
+  ATTRACTOR_HALVORSEN,
+  ATTRACTOR_LAST
+};
+
+// Chaotic attractor modulation source (Lorenz, Rossler, Halvorsen).
+// Channel 1 outputs the x coordinate; channel 2 outputs z (Lorenz) or y
+// (Rossler, Halvorsen). A rising gate resets the attractor to its initial
+// conditions.
+class Lorenz {
+ public:
+  Lorenz() { }
+  ~Lorenz() { }
+
+  void Init();
+  void Process(const GateFlags* gate_flags, int16_t* out, size_t size);
+
+  void Configure(uint16_t* parameter, ControlMode control_mode) {
+    // Knob 1: rate. Knob 2: attractor type.
+    // In full control mode, knob 3: output level.
+    set_rate(parameter[0]);
+    set_attractor_integer(parameter[1]);
+    if (control_mode == CONTROL_MODE_HALF) {
+      set_level(65535);
+    } else {
+      set_level(parameter[2]);
+    }
+  }
+
+  inline void set_rate(uint16_t rate) {
+    rate_ = rate >> 8;
+  }
+
+  inline void set_attractor(AttractorType attractor) {
+    if (attractor != attractor_) {
+      // State from one system can lie far outside the basin of another one,
+      // so restart from the new attractor's initial conditions.
+      attractor_ = attractor;
+      Reset();
+    }
+  }
+
+  inline void set_attractor_integer(uint16_t value) {
+    set_attractor(static_cast<AttractorType>(value * ATTRACTOR_LAST >> 16));
+  }
+
+  inline void set_level(uint16_t level) {
+    level_ = level >> 1;
+  }
+
+  inline void set_voice(bool voice) {
+    voice_ = voice;
+  }
+
+ private:
+  void Reset();
+  bool StepLorenz(int64_t dt);
+  bool StepRossler(int64_t dt);
+  bool StepHalvorsen(int64_t dt);
+
+  // State variables, signed 8.24 fixed point.
+  int32_t x_, y_, z_;
+  // Elapsed integration time not yet applied to the state (8.24).
+  int32_t dt_accumulator_;
+  uint16_t rate_;
+  int32_t level_;
+  int16_t previous_sample_;
+  AttractorType attractor_;
+  bool voice_;
+
+  DISALLOW_COPY_AND_ASSIGN(Lorenz);
+};
+
 }  // namespace peaks
 
 #endif  // PEAKS_MODULATIONS_LFO_H_

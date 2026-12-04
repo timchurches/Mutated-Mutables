@@ -156,3 +156,16 @@ lookup_tables.append(
 lookup_tables.append(
     ('svf_scale', ((damp / 2) ** 0.5) * 32767.0)
 )
+
+
+"""----------------------------------------------------------------------------
+Lorenz / chaotic attractor integration step (dt per sample)
+----------------------------------------------------------------------------"""
+
+t = numpy.arange(0, 257) / 256.0
+t /= (20 / 100.0 / 3.3)
+f = 2.0 ** t
+f /= f[-1]
+f *= 0.02 * (1 << 24)
+
+lookup_tables_32.append(('lorenz_rate', f))

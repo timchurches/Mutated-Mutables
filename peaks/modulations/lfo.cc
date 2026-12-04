@@ -797,4 +797,201 @@ Plo::ComputeSampleFn Plo::compute_sample_fn_table_[] = {
   &Plo::ComputeSampleNoise
 };
 
+/*
+ * Chaotic attractors (Lorenz, Rossler, Halvorsen)
+ *
+ * Integrated with the forward Euler method, at most one step per sample. The
+ * state is stored as signed 8.24 fixed point; intermediate products use 64
+ * bits.
+ */
+
+#define FIX24(x) static_cast<int64_t>((x) * (1 << 24))
+
+// Lorenz: dx/dt = s (y - x), dy/dt = x (r - z) - y, dz/dt = xy - bz
+const int64_t kLorenzSigma = FIX24(10.0);
+const int64_t kLorenzRho = FIX24(28.0);
+const int64_t kLorenzBeta = FIX24(8.0 / 3.0);
+
+// Rossler: dx/dt = -(y + z), dy/dt = x + ay, dz/dt = b + z (x - c)
+const int64_t kRosslerA = FIX24(0.2);
+const int64_t kRosslerB = FIX24(0.2);
+const int64_t kRosslerC = FIX24(8.0);
+
+// Halvorsen: dx/dt = -ax - 4y - 4z - y^2 (and cyclic permutations)
+const int64_t kHalvorsenA = FIX24(1.4);
+
+// At slow rates, dt per sample is so small (down to 2^-22) that the Euler
+// increments round to zero and the state freezes. Integration time is thus
+// accumulated until it reaches this minimum step (2^-13).
+const int32_t kAttractorMinStep = 1 << 11;
+
+// Any state variable beyond this magnitude means the integration has
+// diverged (8.24 fixed point saturates at +/-128).
+const int64_t kAttractorLimit = FIX24(100.0);
+
+// dt * derivative, with rounding: a plain arithmetic shift rounds towards
+// -infinity, which biases the small increments seen at slow rates.
+static inline int64_t EulerStep(int64_t dt, int64_t derivative) {
+  return (dt * derivative + (1 << 23)) >> 24;
+}
+
+struct AttractorOutputScaling {
+  int32_t x_center;
+  int32_t x_gain;
+  int32_t yz_center;
+  int32_t yz_gain;
+};
+
+// Converts state variables to the int16 output range: output = (v - center)
+// * gain, with v in attractor units. Determined from the observed ranges of
+// each attractor so that the output fills about 90% of full scale.
+const AttractorOutputScaling kAttractorOutputScaling[ATTRACTOR_LAST] = {
+  // Lorenz: x in [-22, 22]; output z in [2, 58] (wider range at high rates).
+  { 0, 1400, FIX24(27.0), 1100 },
+  // Rossler: x in [-13, 16.5]; output y in [-15.5, 11].
+  { FIX24(1.75), 2100, FIX24(-2.25), 2300 },
+  // Halvorsen: x and y in [-15, 7].
+  { FIX24(-4.0), 2800, FIX24(-4.0), 2800 },
+};
+
+void Lorenz::Init() {
+  rate_ = 0;
+  dt_accumulator_ = 0;
+  previous_sample_ = 0;
+  level_ = 32767;
+  // voice_ is not reset here: it is set once per channel by
+  // Processors::Init, while Init() is called on every function change.
+  attractor_ = ATTRACTOR_LORENZ;
+  Reset();
+}
+
+void Lorenz::Reset() {
+  if (attractor_ == ATTRACTOR_HALVORSEN) {
+    x_ = FIX24(1.0);
+  } else {
+    x_ = FIX24(0.1);
+  }
+  y_ = 0;
+  z_ = 0;
+}
+
+bool Lorenz::StepLorenz(int64_t dt) {
+  int64_t x = x_;
+  int64_t y = y_;
+  int64_t z = z_;
+  int64_t dx = kLorenzSigma * (y - x) >> 24;
+  int64_t dy = (x * (kLorenzRho - z) >> 24) - y;
+  int64_t dz = (x * y >> 24) - (kLorenzBeta * z >> 24);
+  x += EulerStep(dt, dx);
+  y += EulerStep(dt, dy);
+  z += EulerStep(dt, dz);
+  if (x > kAttractorLimit || x < -kAttractorLimit ||
+      y > kAttractorLimit || y < -kAttractorLimit ||
+      z > kAttractorLimit || z < -kAttractorLimit) {
+    return false;
+  }
+  x_ = x;
+  y_ = y;
+  z_ = z;
+  return true;
+}
+
+bool Lorenz::StepRossler(int64_t dt) {
+  int64_t x = x_;
+  int64_t y = y_;
+  int64_t z = z_;
+  int64_t dx = -(y + z);
+  int64_t dy = x + (kRosslerA * y >> 24);
+  int64_t dz = kRosslerB + (z * (x - kRosslerC) >> 24);
+  x += EulerStep(dt, dx);
+  y += EulerStep(dt, dy);
+  z += EulerStep(dt, dz);
+  if (x > kAttractorLimit || x < -kAttractorLimit ||
+      y > kAttractorLimit || y < -kAttractorLimit ||
+      z > kAttractorLimit || z < -kAttractorLimit) {
+    return false;
+  }
+  x_ = x;
+  y_ = y;
+  z_ = z;
+  return true;
+}
+
+bool Lorenz::StepHalvorsen(int64_t dt) {
+  // Forward Euler integration of this system diverges for dt > ~0.008, while
+  // the rate table goes up to 0.02.
+  dt >>= 2;
+  int64_t x = x_;
+  int64_t y = y_;
+  int64_t z = z_;
+  int64_t dx = -(kHalvorsenA * x >> 24) - 4 * y - 4 * z - (y * y >> 24);
+  int64_t dy = -(kHalvorsenA * y >> 24) - 4 * z - 4 * x - (z * z >> 24);
+  int64_t dz = -(kHalvorsenA * z >> 24) - 4 * x - 4 * y - (x * x >> 24);
+  x += EulerStep(dt, dx);
+  y += EulerStep(dt, dy);
+  z += EulerStep(dt, dz);
+  if (x > kAttractorLimit || x < -kAttractorLimit ||
+      y > kAttractorLimit || y < -kAttractorLimit ||
+      z > kAttractorLimit || z < -kAttractorLimit) {
+    return false;
+  }
+  x_ = x;
+  y_ = y;
+  z_ = z;
+  return true;
+}
+
+void Lorenz::Process(const GateFlags* gate_flags, int16_t* out, size_t size) {
+  int32_t dt_per_sample = static_cast<int32_t>(lut_lorenz_rate[rate_]);
+  const AttractorOutputScaling& scaling = \
+      kAttractorOutputScaling[attractor_];
+  while (size--) {
+    if (*gate_flags++ & GATE_FLAG_RISING) {
+      Reset();
+    }
+
+    dt_accumulator_ += dt_per_sample;
+    if (dt_accumulator_ < kAttractorMinStep) {
+      *out++ = previous_sample_;
+      continue;
+    }
+    int64_t dt = dt_accumulator_;
+    dt_accumulator_ = 0;
+
+    bool ok;
+    switch (attractor_) {
+      case ATTRACTOR_ROSSLER:
+        ok = StepRossler(dt);
+        break;
+      case ATTRACTOR_HALVORSEN:
+        ok = StepHalvorsen(dt);
+        break;
+      default:
+        ok = StepLorenz(dt);
+        break;
+    }
+    if (!ok) {
+      Reset();
+    }
+
+    int32_t value;
+    int32_t center;
+    int32_t gain;
+    if (!voice_) {
+      value = x_;
+      center = scaling.x_center;
+      gain = scaling.x_gain;
+    } else {
+      value = attractor_ == ATTRACTOR_LORENZ ? z_ : y_;
+      center = scaling.yz_center;
+      gain = scaling.yz_gain;
+    }
+    int32_t sample = static_cast<int32_t>(
+        (static_cast<int64_t>(value) - center) * gain >> 24);
+    CONSTRAIN(sample, -32767, 32767);
+    previous_sample_ = sample * level_ >> 15;
+    *out++ = previous_sample_;
+  }
+}
+
 }  // namespace peaks
