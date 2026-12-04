@@ -800,11 +800,11 @@ Plo::ComputeSampleFn Plo::compute_sample_fn_table_[] = {
 /*
  * Chaotic attractors (Lorenz, Rossler, Halvorsen, Thomas)
  *
- * Integrated with Heun's method, at most one step every 4 samples (every 2
- * for Rossler), with linear interpolation of the output in between. The
- * state is stored as signed 8.24 fixed point, derivatives as 12.20, with
- * 32 x 32 -> 64-bit products. Knob 4 parameters and output scaling are
- * computed in set_shape() and UpdateOutputScaling(), at control rate.
+ * Integrated with Heun's method, at most one step every 4 samples, with
+ * linear interpolation of the output in between. The state is stored as
+ * signed 8.24 fixed point, derivatives as 12.20, with 32 x 32 -> 64-bit
+ * products. Knob 4 parameters and output scaling are computed in
+ * ApplyShape() and UpdateOutputScaling(), at control rate.
  */
 
 #define FIX24(x) static_cast<int64_t>((x) * (1 << 24))
@@ -860,19 +860,23 @@ const uint32_t kAttractorTimePerCycle[ATTRACTOR_LAST] = {
 };
 
 // Samples per integration step, as a power of two: a Heun step is too
-// costly for every sample. Rossler needs a step every 2 samples, as it
-// reaches its accuracy limit at the top of the rate range. Measured on an
-// STM32F103 at full rate: 230-270 cycles per sample per channel (Rossler
-// 365), so both channels on one attractor load the CPU at 75-80% including
-// the DAC interrupt (Rossler 90%), with no late blocks.
-const uint8_t kAttractorStepShift[ATTRACTOR_LAST] = { 2, 1, 2, 2 };
+// costly for every sample. With one step every 4 samples, each attractor
+// costs ~230-270 cycles per sample at full rate on the STM32F103, leaving
+// room for knob changes and a heavy function (e.g. the randomised snare
+// drum) on the other channel. Stepping Rossler every 2 samples doubled its
+// top speed, but overloaded the CPU in those cases.
+const uint8_t kAttractorStepShift = 2;
+
+// Minimum number of blocks between two knob 4 updates (see set_shape()):
+// still 1500 updates per second.
+const uint8_t kShapeUpdatePeriod = 8;
 
 // Largest accurate Heun step for each system. At dt 0.04, Halvorsen diverges
 // and Rossler lands in the wrong regime (e.g. chaotic instead of period 5 at
 // c = 4.7); Lorenz and Thomas stay accurate up to 0.045 and 0.18. Only
-// Rossler reaches its limit, in the top ~8% of the rate knob (~83 Hz). At
-// full rate, the others take steps of ~0.013 (Lorenz, Halvorsen) and 0.175
-// (Thomas).
+// Rossler reaches its limit, in the top ~16% of the rate knob, where it
+// levels off at ~41 Hz. At full rate, the others take steps of ~0.013
+// (Lorenz, Halvorsen) and 0.175 (Thomas).
 const int32_t kAttractorMaxStep[ATTRACTOR_LAST] = {
   FIX24(0.045),
   FIX24(0.02),
@@ -943,8 +947,10 @@ void Lorenz::Init() {
   // voice_ is not reset here: it is set once per channel by
   // Processors::Init, while Init() is called on every function change.
   attractor_ = ATTRACTOR_LORENZ;
+  target_shape_ = kDefaultShape[ATTRACTOR_LORENZ];
+  shape_update_countdown_ = 0;
   // Also updates the output scaling for the new attractor_.
-  ApplyShape(kDefaultShape[ATTRACTOR_LORENZ]);
+  ApplyShape(target_shape_);
   Reset();
 }
 
@@ -962,7 +968,7 @@ void Lorenz::Reset() {
   step_counter_ = 0;
   sample_ = ComputeSample();
   ramp_start_ = sample_;
-  ramp_position_ = 1 << kAttractorStepShift[attractor_];  // Ramp complete.
+  ramp_position_ = 1 << kAttractorStepShift;  // Ramp complete.
 }
 
 int16_t Lorenz::ComputeSample() const {
@@ -1006,25 +1012,32 @@ static uint32_t SquareRoot(uint32_t x) {
   return root;
 }
 
-void Lorenz::set_shape(uint16_t value) {
-  // Called on every Configure(): skip the divisions if nothing changed.
-  if (value != shape_) {
-    ApplyShape(value);
-  }
-}
-
 void Lorenz::ApplyShape(uint16_t value) {
+  // Only the current attractor's parameters: set_attractor() calls this
+  // again on a change.
   shape_ = value;
-  lorenz_rho_ = kLorenzRhoMin + (kLorenzRhoRange * value >> 16);
-  // sqrt(28 / rho) in 16.16: 28 / rho in 2.30 (from 8.8 values, 32-bit
-  // division only), whose square root is in 1.15.
-  uint32_t ratio = (static_cast<uint32_t>(kLorenzRhoReference << 8) << 18) /
-      static_cast<uint32_t>(lorenz_rho_ >> 16) << 12;
-  lorenz_dt_scale_ = static_cast<int32_t>(SquareRoot(ratio) << 1);
-  rossler_c_ = kRosslerCMin + (kRosslerCRange * value >> 16);
-  thomas_b_ = kThomasBMax - (kThomasBRange * value >> 16);
-  // 0 to 1/3 turn.
-  halvorsen_angle_ = value * 21845;
+  switch (attractor_) {
+    case ATTRACTOR_LORENZ:
+      {
+        lorenz_rho_ = kLorenzRhoMin + (kLorenzRhoRange * value >> 16);
+        // sqrt(28 / rho) in 16.16: 28 / rho in 2.30 (from 8.8 values, 32-bit
+        // division only), whose square root is in 1.15.
+        uint32_t ratio = (static_cast<uint32_t>(kLorenzRhoReference << 8)
+            << 18) / static_cast<uint32_t>(lorenz_rho_ >> 16) << 12;
+        lorenz_dt_scale_ = static_cast<int32_t>(SquareRoot(ratio) << 1);
+      }
+      break;
+    case ATTRACTOR_ROSSLER:
+      rossler_c_ = kRosslerCMin + (kRosslerCRange * value >> 16);
+      break;
+    case ATTRACTOR_HALVORSEN:
+      // 0 to 1/3 turn.
+      halvorsen_angle_ = value * 21845;
+      break;
+    default:
+      thomas_b_ = kThomasBMax - (kThomasBRange * value >> 16);
+      break;
+  }
   UpdateOutputScaling();
 }
 
@@ -1180,15 +1193,21 @@ void Lorenz::Process(const GateFlags* gate_flags, int16_t* out, size_t size) {
   int32_t dt_per_sample = static_cast<int32_t>(
       static_cast<uint64_t>(increment) *
       kAttractorTimePerCycle[attractor_] >> 16);
-  // The attractor only changes in Configure(), between blocks.
-  const uint8_t shift = kAttractorStepShift[attractor_];
+  // Knob 4, at most every kShapeUpdatePeriod blocks.
+  if (shape_update_countdown_) {
+    --shape_update_countdown_;
+  } else if (target_shape_ != shape_) {
+    ApplyShape(target_shape_);
+    shape_update_countdown_ = kShapeUpdatePeriod - 1;
+  }
+
+  const uint8_t shift = kAttractorStepShift;
   while (size--) {
     if (*gate_flags++ & GATE_FLAG_RISING) {
       Reset();
     }
 
-    // One integration step every 2^shift samples at most (see
-    // kAttractorStepShift).
+    // One integration step every 2^shift samples at most.
     dt_accumulator_ += dt_per_sample;
     step_counter_ = (step_counter_ + 1) & ((1 << shift) - 1);
     if (step_counter_ == 0 && dt_accumulator_ >= kAttractorMinStep) {

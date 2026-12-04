@@ -536,7 +536,8 @@ enum AttractorType {
 // Controls: knob 1 rate, knob 2 attractor type. In full control mode, knob 3
 // sets the output level and knob 4 the "shape" parameter of each attractor:
 //   Lorenz:    rho from 25 (sparse lobe switching) to 45 (busy, wide).
-//   Rossler:   c from 2.5 (period 1) through period doubling to 8 (chaos).
+//   Rossler:   c from 2.5 (period 1), through period doubling and chaos
+//              (above ~4.2, with periodic windows), to 8.
 //   Halvorsen: viewing angle around its (1, 1, 1) symmetry axis, 0 to 120
 //              degrees. Channel 2 views it from 90 degrees further around.
 //   Thomas:    b from 0.30 (limit cycle) to 0.05 (chaotic random walk).
@@ -554,14 +555,17 @@ class Lorenz {
 
   void Configure(uint16_t* parameter, ControlMode control_mode) {
     set_rate(parameter[0]);
-    set_attractor_integer(parameter[1]);
+    AttractorType attractor = static_cast<AttractorType>(
+        parameter[1] * ATTRACTOR_LAST >> 16);
+    // The shape is set first, so that an attractor change applies it at once.
     if (control_mode == CONTROL_MODE_HALF) {
       set_level(65535);
-      set_shape(kDefaultShape[attractor_]);
+      set_shape(kDefaultShape[attractor]);
     } else {
       set_level(parameter[2]);
       set_shape(parameter[3]);
     }
+    set_attractor(attractor);
   }
 
   inline void set_rate(uint16_t rate) {
@@ -573,13 +577,11 @@ class Lorenz {
       // State from one system can lie far outside the basin of another one,
       // so restart from the new attractor's initial conditions.
       attractor_ = attractor;
-      UpdateOutputScaling();  // Before Reset(), which uses the new scaling.
+      // Parameters and output scaling for the new attractor, before Reset(),
+      // which uses the scaling.
+      ApplyShape(target_shape_);
       Reset();
     }
-  }
-
-  inline void set_attractor_integer(uint16_t value) {
-    set_attractor(static_cast<AttractorType>(value * ATTRACTOR_LAST >> 16));
   }
 
   inline void set_level(uint16_t level) {
@@ -593,8 +595,13 @@ class Lorenz {
     }
   }
 
-  // Sets the knob 4 parameter of all attractors (see above).
-  void set_shape(uint16_t value);
+  // Sets the knob 4 parameter (see above). Applied by Process(), at most
+  // every kShapeUpdatePeriod blocks: recomputing the parameters and output
+  // scaling costs ~500 cycles, and the pot scanning can deliver a new value
+  // on every block while the knob turns.
+  inline void set_shape(uint16_t value) {
+    target_shape_ = value;
+  }
 
  private:
   // Knob 4 position used in split mode for each attractor: rho = 28,
@@ -627,8 +634,11 @@ class Lorenz {
   AttractorType attractor_;
   bool voice_;
 
-  // Attractor parameters, 8.24, derived from knob 4.
-  uint16_t shape_;
+  // Attractor parameters, 8.24, derived from knob 4. Only those of the
+  // current attractor are up to date.
+  uint16_t shape_;  // Value the parameters were computed from.
+  uint16_t target_shape_;  // Latest knob 4 value.
+  uint8_t shape_update_countdown_;  // Blocks until the next update allowed.
   int32_t lorenz_rho_;
   int32_t lorenz_dt_scale_;  // sqrt(28 / rho), 16.16: keeps the speed constant.
   int32_t rossler_c_;
