@@ -618,8 +618,12 @@ class Lorenz {
   int32_t dt_accumulator_;
   uint16_t rate_;
   int32_t level_;
-  int16_t previous_sample_;
-  bool step_phase_;  // Steps happen on every other sample at most.
+  // Output interpolation: a linear ramp from ramp_start_ to sample_ (the
+  // sample for the current state).
+  int16_t sample_;
+  int16_t ramp_start_;
+  uint8_t ramp_position_;
+  uint8_t step_counter_;  // Samples since the last step slot.
   AttractorType attractor_;
   bool voice_;
 

@@ -800,10 +800,11 @@ Plo::ComputeSampleFn Plo::compute_sample_fn_table_[] = {
 /*
  * Chaotic attractors (Lorenz, Rossler, Halvorsen, Thomas)
  *
- * Integrated with Heun's method, at most one step every other sample, with
- * linear interpolation of the output in between. The state is stored as
- * signed 8.24 fixed point; intermediate products use 64 bits. Knob 4 parameters and output scaling are computed in set_shape() and
- * UpdateOutputScaling(), at control rate.
+ * Integrated with Heun's method, at most one step every 4 samples (every 2
+ * for Rossler), with linear interpolation of the output in between. The
+ * state is stored as signed 8.24 fixed point, derivatives as 12.20, with
+ * 32 x 32 -> 64-bit products. Knob 4 parameters and output scaling are
+ * computed in set_shape() and UpdateOutputScaling(), at control rate.
  */
 
 #define FIX24(x) static_cast<int64_t>((x) * (1 << 24))
@@ -841,9 +842,9 @@ const int64_t kThomasBRange = FIX24(0.25);
 // scaled by 2^16.
 const int64_t kThomasRadiansToPhase = 2670177;
 
-// At slow rates, dt per sample is so small (down to 2^-22) that the Euler
-// increments round to zero and the state freezes. Integration time is thus
-// accumulated until it reaches this minimum step (2^-13).
+// At slow rates, dt per sample is so small (down to ~2^-21) that the
+// increments would round to zero and the state would freeze. Integration
+// time is thus accumulated until it reaches this minimum step (2^-13).
 const int32_t kAttractorMinStep = 1 << 11;
 
 // Attractor time per cycle of the standard LFO's frequency, in 16.16 units
@@ -858,15 +859,25 @@ const uint32_t kAttractorTimePerCycle[ATTRACTOR_LAST] = {
          // number of peaks per loop changes with the regime.
 };
 
+// Samples per integration step, as a power of two: a Heun step is too
+// costly for every sample. Rossler needs a step every 2 samples, as it
+// reaches its accuracy limit at the top of the rate range. Measured on an
+// STM32F103 at full rate: 230-270 cycles per sample per channel (Rossler
+// 365), so both channels on one attractor load the CPU at 75-80% including
+// the DAC interrupt (Rossler 90%), with no late blocks.
+const uint8_t kAttractorStepShift[ATTRACTOR_LAST] = { 2, 1, 2, 2 };
+
 // Largest accurate Heun step for each system. At dt 0.04, Halvorsen diverges
 // and Rossler lands in the wrong regime (e.g. chaotic instead of period 5 at
-// c = 4.7); Lorenz and Thomas stay accurate up to 0.045 and 0.16. Only
-// Rossler reaches its limit, in the top octave of the rate knob (~83 Hz).
+// c = 4.7); Lorenz and Thomas stay accurate up to 0.045 and 0.18. Only
+// Rossler reaches its limit, in the top ~8% of the rate knob (~83 Hz). At
+// full rate, the others take steps of ~0.013 (Lorenz, Halvorsen) and 0.175
+// (Thomas).
 const int32_t kAttractorMaxStep[ATTRACTOR_LAST] = {
   FIX24(0.045),
   FIX24(0.02),
   FIX24(0.02),
-  FIX24(0.16),
+  FIX24(0.18),
 };
 
 // Any state variable beyond this magnitude means the integration has
@@ -948,8 +959,10 @@ void Lorenz::Reset() {
   // Also restart the step timing and output interpolation, so that the
   // output after a gate reset is exactly the same every time.
   dt_accumulator_ = 0;
-  step_phase_ = false;
-  previous_sample_ = ComputeSample();
+  step_counter_ = 0;
+  sample_ = ComputeSample();
+  ramp_start_ = sample_;
+  ramp_position_ = 1 << kAttractorStepShift[attractor_];  // Ramp complete.
 }
 
 int16_t Lorenz::ComputeSample() const {
@@ -1145,7 +1158,8 @@ bool Lorenz::Step(int32_t dt) {
   int64_t next[3];
   for (int i = 0; i < 3; ++i) {
     // Halves first: k1 + k2 could exceed the 12.20 range.
-    next[i] = static_cast<int64_t>(s[i]) + Increment(dt, (k1[i] >> 1) + (k2[i] >> 1));
+    next[i] = static_cast<int64_t>(s[i]) +
+        Increment(dt, (k1[i] >> 1) + (k2[i] >> 1));
   }
   if (!WithinLimits(next[0], next[1], next[2])) {
     return false;
@@ -1166,32 +1180,38 @@ void Lorenz::Process(const GateFlags* gate_flags, int16_t* out, size_t size) {
   int32_t dt_per_sample = static_cast<int32_t>(
       static_cast<uint64_t>(increment) *
       kAttractorTimePerCycle[attractor_] >> 16);
+  // The attractor only changes in Configure(), between blocks.
+  const uint8_t shift = kAttractorStepShift[attractor_];
   while (size--) {
     if (*gate_flags++ & GATE_FLAG_RISING) {
       Reset();
     }
 
-    // Integrate at most every other sample: a Heun step costs ~700-950
-    // cycles on the STM32F103, too much to run on every sample on both
-    // channels.
+    // One integration step every 2^shift samples at most (see
+    // kAttractorStepShift).
     dt_accumulator_ += dt_per_sample;
-    step_phase_ = !step_phase_;
-    if (step_phase_ || dt_accumulator_ < kAttractorMinStep) {
-      *out++ = previous_sample_;
-      continue;
+    step_counter_ = (step_counter_ + 1) & ((1 << shift) - 1);
+    if (step_counter_ == 0 && dt_accumulator_ >= kAttractorMinStep) {
+      int32_t dt = dt_accumulator_;
+      dt_accumulator_ = 0;
+      if (!Step(dt)) {
+        Reset();
+      }
+      // The previous ramp is complete: start the next one from its end.
+      ramp_start_ = sample_;
+      sample_ = ComputeSample();
+      ramp_position_ = 0;
     }
-    int32_t dt = dt_accumulator_;
-    dt_accumulator_ = 0;
 
-    if (!Step(dt)) {
-      Reset();
+    // Linear interpolation from the previous step's sample to the new one,
+    // over the 2^shift samples until the next step.
+    if (ramp_position_ < (1 << shift)) {
+      ++ramp_position_;
+      *out++ = ramp_start_ +
+          ((sample_ - ramp_start_) * ramp_position_ >> shift);
+    } else {
+      *out++ = sample_;
     }
-
-    int16_t sample = ComputeSample();
-    // Linear interpolation: the sample on which a step happens is the
-    // midpoint between the previous and new values.
-    *out++ = (previous_sample_ + sample) >> 1;
-    previous_sample_ = sample;
   }
 }
 
