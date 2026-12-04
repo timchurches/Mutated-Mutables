@@ -800,9 +800,9 @@ Plo::ComputeSampleFn Plo::compute_sample_fn_table_[] = {
 /*
  * Chaotic attractors (Lorenz, Rossler, Halvorsen, Thomas)
  *
- * Integrated with the forward Euler method, at most one step per sample. The
- * state is stored as signed 8.24 fixed point; intermediate products use 64
- * bits. Knob 4 parameters and output scaling are computed in set_shape() and
+ * Integrated with Heun's method, at most one step every other sample, with
+ * linear interpolation of the output in between. The state is stored as
+ * signed 8.24 fixed point; intermediate products use 64 bits. Knob 4 parameters and output scaling are computed in set_shape() and
  * UpdateOutputScaling(), at control rate.
  */
 
@@ -810,8 +810,8 @@ Plo::ComputeSampleFn Plo::compute_sample_fn_table_[] = {
 
 // Lorenz: dx/dt = s (y - x), dy/dt = x (rho - z) - y, dz/dt = xy - bz
 // rho goes from 25 to 45. Below ~24.7 the system decays to a fixed point.
-const int64_t kLorenzSigma = FIX24(10.0);
-const int64_t kLorenzBeta = FIX24(8.0 / 3.0);
+const int32_t kLorenzSigma = 10;  // integer
+const int32_t kLorenzBeta = FIX24(8.0 / 3.0);
 const int64_t kLorenzRhoMin = FIX24(25.0);
 const int64_t kLorenzRhoRange = FIX24(20.0);
 // The integration step is scaled by kLorenzRhoReference / rho: this keeps
@@ -821,19 +821,22 @@ const int64_t kLorenzRhoReference = FIX24(28.0);
 // Rossler: dx/dt = -(y + z), dy/dt = x + ay, dz/dt = b + z (x - c)
 // c goes from 2.5 (period 1) to 8, through period doubling (~3.5, ~4) to
 // chaos (above ~4.2).
-const int64_t kRosslerA = FIX24(0.2);
-const int64_t kRosslerB = FIX24(0.2);
+const int32_t kRosslerA = FIX24(0.2);
+const int32_t kRosslerB = FIX24(0.2) >> 4;  // 12.20 (added to a derivative)
 const int64_t kRosslerCMin = FIX24(2.5);
 const int64_t kRosslerCRange = FIX24(5.5);
 
 // Halvorsen: dx/dt = -ax - 4y - 4z - y^2 (and cyclic permutations)
-const int64_t kHalvorsenA = FIX24(1.4);
+const int32_t kHalvorsenA = FIX24(1.4);
 
 // Thomas: dx/dt = sin(y) - bx, dy/dt = sin(z) - by, dz/dt = sin(x) - bz
-// b goes from kThomasBMax (periodic) to kThomasBMax - kThomasBRange (chaotic
-// random walk). The state is bounded by 1/b, so it cannot diverge.
+// b goes from kThomasBMax to kThomasBMax - kThomasBRange. In the true system:
+// b >= 0.23: a single limit cycle; 0.19-0.22: long irregular cycles;
+// 0.18: chaotic; 0.11-0.17: mostly periodic windows; b <= 0.10: chaotic
+// random walk across the lattice, with a range growing as ~0.7/b.
+// The state is bounded by 1/b, so it cannot diverge.
 const int64_t kThomasBMax = FIX24(0.30);
-const int64_t kThomasBRange = FIX24(0.18);
+const int64_t kThomasBRange = FIX24(0.25);
 // Converts an 8.24 angle in radians to a 32-bit phase: 2^32 / (2 pi) / 2^24,
 // scaled by 2^16.
 const int64_t kThomasRadiansToPhase = 2670177;
@@ -856,13 +859,25 @@ const uint16_t Lorenz::kDefaultShape[ATTRACTOR_LAST] = {
   9830,   // Lorenz: rho = 28
   65535,  // Rossler: c = 8
   0,      // Halvorsen: 0 degrees
-  43690,  // Thomas: b = 0.18
+  31457,  // Thomas: b = 0.18
 };
 
-// dt * derivative, with rounding: a plain arithmetic shift rounds towards
-// -infinity, which biases the small increments seen at slow rates.
-static inline int64_t EulerStep(int64_t dt, int64_t derivative) {
-  return (dt * derivative + (1 << 23)) >> 24;
+// Arithmetic below uses 32-bit operands with 64-bit products (a single
+// SMULL on Cortex-M3), instead of full 64 x 64-bit multiplies, which cost
+// about twice as much. State is 8.24; derivatives are 12.20 (+/-2048: the
+// largest seen are ~1200, Lorenz dy at rho = 45 and Rossler dz at c = 8).
+
+// a * b with a, b in 8.24, result in 12.20.
+static inline int32_t Mul28(int32_t a, int32_t b) {
+  return static_cast<int32_t>(static_cast<int64_t>(a) * b >> 28);
+}
+
+// Increment (8.24) for a step of dt (8.24) along derivative d (12.20), with
+// rounding: a plain arithmetic shift rounds towards -infinity, which biases
+// the small increments seen at slow rates.
+static inline int32_t Increment(int32_t dt, int32_t d) {
+  return static_cast<int32_t>(
+      (static_cast<int64_t>(dt) * d + (1 << 19)) >> 20);
 }
 
 static inline bool WithinLimits(int64_t x, int64_t y, int64_t z) {
@@ -871,11 +886,12 @@ static inline bool WithinLimits(int64_t x, int64_t y, int64_t z) {
       z <= kAttractorLimit && z >= -kAttractorLimit;
 }
 
-// sin() of an 8.24 angle in radians, returned as 8.24. The 32-bit phase
+// sin() of an 8.24 angle in radians, returned as 12.20. The 32-bit phase
 // wraps around, which takes care of the periodicity.
-static inline int64_t Sine824(int64_t angle) {
-  uint32_t phase = static_cast<uint32_t>(angle * kThomasRadiansToPhase >> 16);
-  return static_cast<int64_t>(Interpolate1022(wav_sine, phase)) << 9;
+static inline int32_t Sine1220(int32_t angle) {
+  uint32_t phase = static_cast<uint32_t>(
+      static_cast<int64_t>(angle) * kThomasRadiansToPhase >> 16);
+  return static_cast<int32_t>(Interpolate1022(wav_sine, phase)) << 5;
 }
 
 // kOutputSpan / (a * p + b), with p, a, b in 8.24 units: the gain for an
@@ -889,8 +905,6 @@ static inline int32_t SpanGain(int64_t p, int64_t a, int64_t b) {
 
 void Lorenz::Init() {
   rate_ = 0;
-  dt_accumulator_ = 0;
-  previous_sample_ = 0;
   level_ = 32767;
   // voice_ is not reset here: it is set once per channel by
   // Processors::Init, while Init() is called on every function change.
@@ -908,6 +922,33 @@ void Lorenz::Reset() {
   }
   y_ = 0;
   z_ = 0;
+  // Also restart the step timing and output interpolation, so that the
+  // output after a gate reset is exactly the same every time.
+  dt_accumulator_ = 0;
+  step_phase_ = false;
+  previous_sample_ = ComputeSample();
+}
+
+int16_t Lorenz::ComputeSample() const {
+  int64_t scaled;
+  if (attractor_ == ATTRACTOR_HALVORSEN) {
+    scaled = static_cast<int64_t>(projection_[0]) * x_ + \
+        static_cast<int64_t>(projection_[1]) * y_ + \
+        static_cast<int64_t>(projection_[2]) * z_;
+  } else {
+    int32_t value = x_;
+    if (voice_) {
+      value = attractor_ == ATTRACTOR_LORENZ ? z_ : y_;
+    }
+    // (value - center) can exceed 32 bits only for a state beyond the
+    // runaway limit; >> 8 makes it fit, for a 32 x 32-bit product.
+    int32_t offset = static_cast<int32_t>(
+        (static_cast<int64_t>(value) - output_center_) >> 8);
+    scaled = static_cast<int64_t>(offset) * output_gain_ << 8;
+  }
+  int32_t sample = static_cast<int32_t>(scaled >> 24);
+  CONSTRAIN(sample, -32767, 32767);
+  return sample * level_ >> 15;
 }
 
 void Lorenz::set_shape(uint16_t value) {
@@ -932,17 +973,18 @@ void Lorenz::ApplyShape(uint16_t value) {
 
 void Lorenz::UpdateOutputScaling() {
   // Centers and half-ranges as functions of the knob 4 parameter, fitted to
-  // simulations of each system over the full rate range.
+  // accurate (RK4) simulations of each system.
   switch (attractor_) {
     case ATTRACTOR_LORENZ:
       if (!voice_) {
-        // x in +/-(0.45 rho + 10).
+        // x in +/-(0.42 rho + 8).
         output_center_ = 0;
-        output_gain_ = SpanGain(lorenz_rho_, FIX24(0.45), FIX24(10.0));
+        output_gain_ = SpanGain(lorenz_rho_, FIX24(0.42), FIX24(8.0));
       } else {
-        // z centered on rho, half-range 0.9 rho + 2.
-        output_center_ = lorenz_rho_;
-        output_gain_ = SpanGain(lorenz_rho_, FIX24(0.9), FIX24(2.0));
+        // z centered on 0.94 rho - 1.3, half-range 0.82 rho + 0.5.
+        output_center_ = static_cast<int32_t>(
+            (FIX24(0.94) * lorenz_rho_ >> 24) - FIX24(1.3));
+        output_gain_ = SpanGain(lorenz_rho_, FIX24(0.82), FIX24(0.5));
       }
       break;
 
@@ -978,96 +1020,111 @@ void Lorenz::UpdateOutputScaling() {
       break;
 
     default:
-      // Thomas: x and y in [-5, 5] at low b. At high b (> ~0.21), the orbit
-      // is a limit cycle confined to one lattice cell, e.g. x in [1.5, 2.9]
-      // at b = 0.3, so the output is periodic with a positive offset.
+      // Thomas: half-range ~0.7/b in the chaotic random walk (b <= 0.10),
+      // at most 4.8 otherwise. At b > ~0.22 the orbit is a limit cycle
+      // confined to one lattice cell, e.g. x in [1.5, 2.9] at b = 0.3, so
+      // the output is periodic with a positive offset.
       output_center_ = 0;
-      output_gain_ = 6000;
+      if (thomas_b_ < FIX24(0.7 / 4.8)) {
+        // kOutputSpan * b / 0.7, b in 16.16 (32-bit division only).
+        output_gain_ = static_cast<int32_t>(kOutputSpan) * \
+            (thomas_b_ >> 8) / 45875;
+      } else {
+        output_gain_ = static_cast<int32_t>(kOutputSpan * 10 / 48);
+      }
       break;
   }
 }
 
-bool Lorenz::StepLorenz(int64_t dt) {
-  dt = dt * lorenz_dt_scale_ >> 16;
-  int64_t x = x_;
-  int64_t y = y_;
-  int64_t z = z_;
-  int64_t dx = kLorenzSigma * (y - x) >> 24;
-  int64_t dy = (x * (lorenz_rho_ - z) >> 24) - y;
-  int64_t dz = (x * y >> 24) - (kLorenzBeta * z >> 24);
-  x += EulerStep(dt, dx);
-  y += EulerStep(dt, dy);
-  z += EulerStep(dt, dz);
-  if (!WithinLimits(x, y, z)) {
-    return false;
+void Lorenz::Derivatives(const int32_t* s, int32_t* d) const {
+  // s is 8.24, d is 12.20. Differences of state variables are formed in
+  // 32 bits: they only overflow beyond the runaway limit, where the step is
+  // discarded anyway (see Step()).
+  int32_t x = s[0];
+  int32_t y = s[1];
+  int32_t z = s[2];
+  switch (attractor_) {
+    case ATTRACTOR_ROSSLER:
+      d[0] = -((y >> 4) + (z >> 4));
+      d[1] = (x >> 4) + Mul28(kRosslerA, y);
+      d[2] = kRosslerB + Mul28(z, x - rossler_c_);
+      break;
+
+    case ATTRACTOR_HALVORSEN:
+      d[0] = -Mul28(kHalvorsenA, x) - (y >> 2) - (z >> 2) - Mul28(y, y);
+      d[1] = -Mul28(kHalvorsenA, y) - (z >> 2) - (x >> 2) - Mul28(z, z);
+      d[2] = -Mul28(kHalvorsenA, z) - (x >> 2) - (y >> 2) - Mul28(x, x);
+      break;
+
+    case ATTRACTOR_THOMAS:
+      d[0] = Sine1220(y) - Mul28(thomas_b_, x);
+      d[1] = Sine1220(z) - Mul28(thomas_b_, y);
+      d[2] = Sine1220(x) - Mul28(thomas_b_, z);
+      break;
+
+    default:
+      d[0] = ((y >> 4) - (x >> 4)) * kLorenzSigma;
+      d[1] = Mul28(x, lorenz_rho_ - z) - (y >> 4);
+      d[2] = Mul28(x, y) - Mul28(kLorenzBeta, z);
+      break;
   }
-  x_ = x;
-  y_ = y;
-  z_ = z;
-  return true;
 }
 
-bool Lorenz::StepRossler(int64_t dt) {
-  int64_t x = x_;
-  int64_t y = y_;
-  int64_t z = z_;
-  int64_t dx = -(y + z);
-  int64_t dy = x + (kRosslerA * y >> 24);
-  int64_t dz = kRosslerB + (z * (x - rossler_c_) >> 24);
-  x += EulerStep(dt, dx);
-  y += EulerStep(dt, dy);
-  z += EulerStep(dt, dz);
-  if (!WithinLimits(x, y, z)) {
-    return false;
+bool Lorenz::Step(int32_t dt) {
+  // Per-attractor time scaling. A step covers 2 samples at high rates, so dt
+  // reaches 0.04 before scaling.
+  switch (attractor_) {
+    case ATTRACTOR_LORENZ:
+      // Keeps the speed roughly independent of rho. Accurate up to dt 0.045.
+      dt = static_cast<int32_t>(
+          static_cast<int64_t>(dt) * lorenz_dt_scale_ >> 16);
+      break;
+    case ATTRACTOR_ROSSLER:
+    case ATTRACTOR_HALVORSEN:
+      // At dt 0.04, Halvorsen diverges and Rossler lands in the wrong
+      // regime (e.g. chaotic instead of period 5 at c = 4.7). Accurate at
+      // 0.02.
+      dt >>= 1;
+      break;
+    case ATTRACTOR_THOMAS:
+      // Thomas evolves much more slowly than the other systems. Heun
+      // integration stays accurate up to the resulting dt of 0.16.
+      dt <<= 2;
+      break;
+    default:
+      break;
   }
-  x_ = x;
-  y_ = y;
-  z_ = z;
-  return true;
-}
 
-bool Lorenz::StepHalvorsen(int64_t dt) {
-  // Forward Euler integration of this system diverges for dt > ~0.008, while
-  // the rate table goes up to 0.02.
-  dt >>= 2;
-  int64_t x = x_;
-  int64_t y = y_;
-  int64_t z = z_;
-  int64_t dx = -(kHalvorsenA * x >> 24) - 4 * y - 4 * z - (y * y >> 24);
-  int64_t dy = -(kHalvorsenA * y >> 24) - 4 * z - 4 * x - (z * z >> 24);
-  int64_t dz = -(kHalvorsenA * z >> 24) - 4 * x - 4 * y - (x * x >> 24);
-  x += EulerStep(dt, dx);
-  y += EulerStep(dt, dy);
-  z += EulerStep(dt, dz);
-  if (!WithinLimits(x, y, z)) {
+  // Heun's method (explicit trapezoidal rule): an Euler predictor, then the
+  // average of the derivatives at both ends of the step. Unlike forward
+  // Euler, this stays close to the true dynamics at the large steps used at
+  // high rates (Euler inflated Lorenz/Halvorsen by up to 15% and turned
+  // periodic Rossler orbits chaotic).
+  int32_t s[3] = { x_, y_, z_ };
+  int32_t k1[3], k2[3], predicted[3];
+  Derivatives(s, k1);
+  int64_t p[3];
+  for (int i = 0; i < 3; ++i) {
+    p[i] = static_cast<int64_t>(s[i]) + Increment(dt, k1[i]);
+  }
+  if (!WithinLimits(p[0], p[1], p[2])) {
     return false;
   }
-  x_ = x;
-  y_ = y;
-  z_ = z;
-  return true;
-}
-
-bool Lorenz::StepThomas(int64_t dt) {
-  // Thomas evolves much more slowly than the other systems, and its bounded
-  // derivatives allow larger Euler steps (stable up to dt = 0.5 at least).
-  dt <<= 4;
-  int64_t x = x_;
-  int64_t y = y_;
-  int64_t z = z_;
-  int64_t b = thomas_b_;
-  int64_t dx = Sine824(y) - (b * x >> 24);
-  int64_t dy = Sine824(z) - (b * y >> 24);
-  int64_t dz = Sine824(x) - (b * z >> 24);
-  x += EulerStep(dt, dx);
-  y += EulerStep(dt, dy);
-  z += EulerStep(dt, dz);
-  if (!WithinLimits(x, y, z)) {
+  for (int i = 0; i < 3; ++i) {
+    predicted[i] = static_cast<int32_t>(p[i]);
+  }
+  Derivatives(predicted, k2);
+  int64_t next[3];
+  for (int i = 0; i < 3; ++i) {
+    // Halves first: k1 + k2 could exceed the 12.20 range.
+    next[i] = static_cast<int64_t>(s[i]) + Increment(dt, (k1[i] >> 1) + (k2[i] >> 1));
+  }
+  if (!WithinLimits(next[0], next[1], next[2])) {
     return false;
   }
-  x_ = x;
-  y_ = y;
-  z_ = z;
+  x_ = next[0];
+  y_ = next[1];
+  z_ = next[2];
   return true;
 }
 
@@ -1078,49 +1135,27 @@ void Lorenz::Process(const GateFlags* gate_flags, int16_t* out, size_t size) {
       Reset();
     }
 
+    // Integrate at most every other sample: a Heun step costs ~700-950
+    // cycles on the STM32F103, too much to run on every sample on both
+    // channels.
     dt_accumulator_ += dt_per_sample;
-    if (dt_accumulator_ < kAttractorMinStep) {
+    step_phase_ = !step_phase_;
+    if (step_phase_ || dt_accumulator_ < kAttractorMinStep) {
       *out++ = previous_sample_;
       continue;
     }
-    int64_t dt = dt_accumulator_;
+    int32_t dt = dt_accumulator_;
     dt_accumulator_ = 0;
 
-    bool ok;
-    switch (attractor_) {
-      case ATTRACTOR_ROSSLER:
-        ok = StepRossler(dt);
-        break;
-      case ATTRACTOR_HALVORSEN:
-        ok = StepHalvorsen(dt);
-        break;
-      case ATTRACTOR_THOMAS:
-        ok = StepThomas(dt);
-        break;
-      default:
-        ok = StepLorenz(dt);
-        break;
-    }
-    if (!ok) {
+    if (!Step(dt)) {
       Reset();
     }
 
-    int64_t scaled;
-    if (attractor_ == ATTRACTOR_HALVORSEN) {
-      scaled = static_cast<int64_t>(projection_[0]) * x_ + \
-          static_cast<int64_t>(projection_[1]) * y_ + \
-          static_cast<int64_t>(projection_[2]) * z_;
-    } else {
-      int32_t value = x_;
-      if (voice_) {
-        value = attractor_ == ATTRACTOR_LORENZ ? z_ : y_;
-      }
-      scaled = (static_cast<int64_t>(value) - output_center_) * output_gain_;
-    }
-    int32_t sample = static_cast<int32_t>(scaled >> 24);
-    CONSTRAIN(sample, -32767, 32767);
-    previous_sample_ = sample * level_ >> 15;
-    *out++ = previous_sample_;
+    int16_t sample = ComputeSample();
+    // Linear interpolation: the sample on which a step happens is the
+    // midpoint between the previous and new values.
+    *out++ = (previous_sample_ + sample) >> 1;
+    previous_sample_ = sample;
   }
 }
 

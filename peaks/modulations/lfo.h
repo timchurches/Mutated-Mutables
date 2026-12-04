@@ -539,7 +539,7 @@ enum AttractorType {
 //   Rossler:   c from 2.5 (period 1) through period doubling to 8 (chaos).
 //   Halvorsen: viewing angle around its (1, 1, 1) symmetry axis, 0 to 120
 //              degrees. Channel 2 views it from 90 degrees further around.
-//   Thomas:    b from 0.30 (limit cycle) to 0.12 (chaotic random walk).
+//   Thomas:    b from 0.30 (limit cycle) to 0.05 (chaotic random walk).
 // In split mode, knob 4 is not available and a fixed default is used.
 //
 // Channel 1 outputs x; channel 2 outputs z (Lorenz) or y (Rossler, Thomas).
@@ -573,8 +573,8 @@ class Lorenz {
       // State from one system can lie far outside the basin of another one,
       // so restart from the new attractor's initial conditions.
       attractor_ = attractor;
+      UpdateOutputScaling();  // Before Reset(), which uses the new scaling.
       Reset();
-      UpdateOutputScaling();
     }
   }
 
@@ -598,16 +598,19 @@ class Lorenz {
 
  private:
   // Knob 4 position used in split mode for each attractor: rho = 28,
-  // c = 8, view along x, b = 0.18.
+  // c = 8, 0 degrees, b = 0.18.
   static const uint16_t kDefaultShape[ATTRACTOR_LAST];
 
+  // Restarts from the initial conditions (gate, attractor change, runaway).
   void Reset();
+  // Output sample for the current state, scaled and with level applied.
+  int16_t ComputeSample() const;
   void ApplyShape(uint16_t value);
   void UpdateOutputScaling();
-  bool StepLorenz(int64_t dt);
-  bool StepRossler(int64_t dt);
-  bool StepHalvorsen(int64_t dt);
-  bool StepThomas(int64_t dt);
+  // Time derivatives of the current attractor at state s (8.24), as 12.20.
+  void Derivatives(const int32_t* s, int32_t* d) const;
+  // One integration step; returns false if the state runs away.
+  bool Step(int32_t dt);
 
   // State variables, signed 8.24 fixed point.
   int32_t x_, y_, z_;
@@ -616,6 +619,7 @@ class Lorenz {
   uint16_t rate_;
   int32_t level_;
   int16_t previous_sample_;
+  bool step_phase_;  // Steps happen on every other sample at most.
   AttractorType attractor_;
   bool voice_;
 
