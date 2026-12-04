@@ -534,17 +534,20 @@ enum AttractorType {
 // Chaotic attractor modulation source (Lorenz, Rossler, Halvorsen, Thomas).
 //
 // Controls: knob 1 rate, knob 2 attractor type. In full control mode, knob 3
-// sets the output level and knob 4 the "shape" parameter of each attractor:
-//   Lorenz:    rho from 28 to 250 (exponential): classic two-lobe chaos,
-//              then faster lobe switching, periodic windows (~100, ~126,
-//              147-166), near-alternation, and from ~230 a simple cycle.
-//   Rossler:   c from 2.5 (period 1), through period doubling and chaos
-//              (above ~4.2, with periodic windows), to 8.
-//   Halvorsen: a from 2.2 (3-peak repeating pattern), through 4- to 7-peak
-//              patterns, to 1.32 (chaos).
-//   Thomas:    b from 0.19 (chaotic), through periodic windows, to 0.05
-//              (chaotic random walk).
-// In split mode, knob 4 is not available and a fixed default is used.
+// sets the output level and knob 4 the "shape" parameter of each attractor.
+// For all of them, knob 4 goes from a simple repeating pattern (fully left)
+// to full chaos (fully right):
+//   Lorenz:    rho from 250 to 28 (exponential): a simple symmetric cycle,
+//              near-alternation of the lobes, a periodic window (2 loops in
+//              each lobe, 147-166), faster then slower lobe switching, and
+//              classic two-lobe chaos.
+//   Rossler:   c from 2.5 (period 1), through period doubling (2, 4), to
+//              chaos (above ~4.2, with periodic windows), up to 7.5.
+//   Halvorsen: a from 2.2 (3-peak repeating pattern), through 6-peak
+//              patterns, to chaos (below ~1.55), down to 1.3.
+//   Thomas:    b from 0.175 (3-peak repeating pattern), through chaotic
+//              bands and periodic windows, to 0.05 (chaotic random walk).
+// In split mode, knob 4 is not available: it is set fully right.
 //
 // Channel 1 outputs x; channel 2 outputs z (Lorenz) or y (Rossler, Thomas).
 // Halvorsen is viewed along its (1, 1, 1) symmetry axis, channel 2 from 90
@@ -565,7 +568,7 @@ class Lorenz {
     // The shape is set first, so that an attractor change applies it at once.
     if (control_mode == CONTROL_MODE_HALF) {
       set_level(65535);
-      set_shape(kDefaultShape[attractor]);
+      set_shape(65535);  // Fully right: the most chaotic setting.
     } else {
       set_level(parameter[2]);
       set_shape(parameter[3]);
@@ -609,10 +612,6 @@ class Lorenz {
   }
 
  private:
-  // Knob 4 position used in split mode for each attractor: rho = 28,
-  // c = 8, a = 1.4, b = 0.18.
-  static const uint16_t kDefaultShape[ATTRACTOR_LAST];
-
   // Restarts from the initial conditions (gate, attractor change, runaway).
   void Reset();
   // Output sample for the current state, scaled and with level applied.

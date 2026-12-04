@@ -815,7 +815,7 @@ Plo::ComputeSampleFn Plo::compute_sample_fn_table_[] = {
 // At large rho, the transient after a reset or a quick turn of knob 4 takes
 // z to ~480 and dy/dt to ~19000, i.e. 30 and 1200 at 1/16 scale, within the
 // 8.24 state and 12.20 derivative ranges.
-// rho goes from 28 to 250 along an exponential curve. In the true system:
+// rho goes from 250 down to 28 along an exponential curve. In the true system:
 // 28-60: classic two-lobe chaos, with stays of up to ~15 loops in a lobe;
 // 60-95: chaos switching lobes after 1-4 loops; periodic windows at ~100
 // and ~126.5; 147-166: periodic, 2 loops in each lobe; 180-215: chaos,
@@ -827,7 +827,7 @@ const int32_t kLorenzBeta = FIX24(8.0 / 3.0);
 const int32_t kLorenzRhoReference = 28;
 
 // rho / 16 (8.24), and output scaling (gains for the 1/16-scale state, z
-// center at 1/16 scale), at 17 knob 4 positions: rho = 28 (250 / 28)^knob.
+// center at 1/16 scale), at 17 knob 4 positions: rho = 250 (28 / 250)^knob.
 // Fitted to accurate (RK4) simulations: the output range is the envelope
 // over the neighbouring positions, with an 8% margin, so that interpolated
 // settings and the edges of periodic windows do not clip.
@@ -839,51 +839,54 @@ struct LorenzShape {
 };
 
 const LorenzShape kLorenzShape[17] = {
-  {FIX24(1.7500), 22045, FIX24(1.7549), 18159},  // rho = 28.0
-  {FIX24(2.0066), 20275, FIX24(1.9894), 15779},  // rho = 32.1
-  {FIX24(2.3008), 18159, FIX24(2.3466), 13314},  // rho = 36.8
-  {FIX24(2.6382), 16614, FIX24(2.7424), 11750},  // rho = 42.2
-  {FIX24(3.0251), 15428, FIX24(3.0523), 10448},  // rho = 48.4
-  {FIX24(3.4686), 14214, FIX24(3.5935),  9052},  // rho = 55.5
-  {FIX24(3.9772), 13397, FIX24(4.0552),  8168},  // rho = 63.6
-  {FIX24(4.5604), 11833, FIX24(4.8502),  7008},  // rho = 73.0
-  {FIX24(5.2291), 11344, FIX24(5.4440),  6248},  // rho = 83.7
-  {FIX24(5.9959), 10549, FIX24(6.1469),  5572},  // rho = 95.9
-  {FIX24(6.8751),  9917, FIX24(7.0945),  5026},  // rho = 110.0
-  {FIX24(7.8832),  9342, FIX24(8.2353),  4613},  // rho = 126.1
-  {FIX24(9.0391),  9342, FIX24(8.5417),  4856},  // rho = 144.6
-  {FIX24(10.3645),  7954, FIX24(11.3160),  3630},  // rho = 165.8
-  {FIX24(11.8843),  7537, FIX24(11.8054),  3415},  // rho = 190.2
-  {FIX24(13.6269),  7537, FIX24(12.1110),  3356},  // rho = 218.0
   {FIX24(15.6250),  9348, FIX24(14.5832),  4753},  // rho = 250.0
+  {FIX24(13.6269),  7537, FIX24(12.1110),  3356},  // rho = 218.0
+  {FIX24(11.8843),  7537, FIX24(11.8054),  3415},  // rho = 190.2
+  {FIX24(10.3645),  7954, FIX24(11.3160),  3630},  // rho = 165.8
+  {FIX24(9.0391),  9342, FIX24(8.5417),  4856},  // rho = 144.6
+  {FIX24(7.8832),  9342, FIX24(8.2353),  4613},  // rho = 126.1
+  {FIX24(6.8751),  9917, FIX24(7.0945),  5026},  // rho = 110.0
+  {FIX24(5.9959), 10549, FIX24(6.1469),  5572},  // rho = 95.9
+  {FIX24(5.2291), 11344, FIX24(5.4440),  6248},  // rho = 83.7
+  {FIX24(4.5604), 11833, FIX24(4.8502),  7008},  // rho = 73.0
+  {FIX24(3.9772), 13397, FIX24(4.0552),  8168},  // rho = 63.6
+  {FIX24(3.4686), 14214, FIX24(3.5935),  9052},  // rho = 55.5
+  {FIX24(3.0251), 15428, FIX24(3.0523), 10448},  // rho = 48.4
+  {FIX24(2.6382), 16614, FIX24(2.7424), 11750},  // rho = 42.2
+  {FIX24(2.3008), 18159, FIX24(2.3466), 13314},  // rho = 36.8
+  {FIX24(2.0066), 20275, FIX24(1.9894), 15779},  // rho = 32.1
+  {FIX24(1.7500), 22045, FIX24(1.7549), 18159},  // rho = 28.0
 };
 
 // Rossler: dx/dt = -(y + z), dy/dt = x + ay, dz/dt = b + z (x - c)
-// c goes from 2.5 (period 1) to 8, through period doubling (~3.5, ~4) to
-// chaos (above ~4.2).
+// c goes from 2.5 (period 1), through period doubling (~2.8, ~3.9), to
+// chaos (above ~4.2, with periodic windows), up to 7.5. Knob 4 ends in chaos
+// like for the other attractors: c = 8 is a 5-peak window.
 const int32_t kRosslerA = FIX24(0.2);
 const int32_t kRosslerB = FIX24(0.2) >> 4;  // 12.20 (added to a derivative)
 const int64_t kRosslerCMin = FIX24(2.5);
-const int64_t kRosslerCRange = FIX24(5.5);
+const int64_t kRosslerCRange = FIX24(5.0);
 
 // Halvorsen: dx/dt = -ax - 4y - 4z - y^2 (and cyclic permutations)
 // a goes from kHalvorsenAMax to kHalvorsenAMax - kHalvorsenARange. In the
 // true system: a >= 2.6: 2-peak cycle; 1.85-2.55: 3- to 5-peak patterns;
-// 1.6-1.8: 6- to 7-peak patterns; 1.25-1.55: chaotic (with a periodic
-// window at 1.5). The size changes little. Below ~1.2, it diverges.
+// 1.6-1.8: 6- to 7-peak patterns; 1.25-1.55: chaotic (with narrow periodic
+// windows at 1.5, 1.375 and 1.32). The size changes little. Below ~1.2, it
+// diverges.
 const int64_t kHalvorsenAMax = FIX24(2.2);
-const int64_t kHalvorsenARange = FIX24(0.88);
+const int64_t kHalvorsenARange = FIX24(0.9);
 
 // Thomas: dx/dt = sin(y) - bx, dy/dt = sin(z) - by, dz/dt = sin(x) - bz
 // b goes from kThomasBMax to kThomasBMax - kThomasBRange. In the true system:
-// 0.18-0.19: chaotic; 0.11-0.175: periodic windows (3-, 5-peak...) and
-// chaotic bands; b <= 0.10: chaotic random walk across the lattice, with a
-// range growing as ~0.7/b. Above ~0.20, the orbit is a limit cycle (or a
-// short periodic one) confined to one lattice cell: a small wave offset
-// from zero, nearly the same across b > 0.22, hence excluded.
+// 0.16-0.175: 3-peak pattern; 0.11-0.155: chaotic bands and periodic
+// windows; b <= 0.10: chaotic random walk across the lattice, with a range
+// growing as ~0.7/b. 0.18-0.19 is chaotic, excluded so that knob 4 goes
+// from order to chaos like for the other attractors. Above ~0.20, the orbit
+// is a limit cycle confined to one lattice cell: a small wave offset from
+// zero, nearly the same across b > 0.22.
 // The state is bounded by 1/b, so it cannot diverge.
-const int64_t kThomasBMax = FIX24(0.19);
-const int64_t kThomasBRange = FIX24(0.14);
+const int64_t kThomasBMax = FIX24(0.175);
+const int64_t kThomasBRange = FIX24(0.125);
 // Converts an 8.24 angle in radians to a 32-bit phase: 2^32 / (2 pi) / 2^24,
 // scaled by 2^16.
 const int64_t kThomasRadiansToPhase = 2670177;
@@ -940,14 +943,6 @@ const int64_t kAttractorLimit = FIX24(120.0);
 // Output levels are set so that the attractor spans about +/-kOutputSpan.
 const int64_t kOutputSpan = 30500;
 
-/* static */
-const uint16_t Lorenz::kDefaultShape[ATTRACTOR_LAST] = {
-  0,      // Lorenz: rho = 28
-  65535,  // Rossler: c = 8
-  59578,  // Halvorsen: a = 1.4
-  4681,   // Thomas: b = 0.18
-};
-
 // Arithmetic below uses 32-bit operands with 64-bit products (a single
 // SMULL on Cortex-M3), instead of full 64 x 64-bit multiplies, which cost
 // about twice as much. State is 8.24; derivatives are 12.20 (+/-2048: the
@@ -995,7 +990,7 @@ void Lorenz::Init() {
   // voice_ is not reset here: it is set once per channel by
   // Processors::Init, while Init() is called on every function change.
   attractor_ = ATTRACTOR_LORENZ;
-  target_shape_ = kDefaultShape[ATTRACTOR_LORENZ];
+  target_shape_ = 65535;
   shape_update_countdown_ = 0;
   // Also updates the output scaling for the new attractor_.
   ApplyShape(target_shape_);
