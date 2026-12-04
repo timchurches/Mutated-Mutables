@@ -64,7 +64,6 @@ extern const uint16_t lut_svf_scale[];
 extern const uint32_t lut_lfo_increments[];
 extern const uint32_t lut_env_increments[];
 extern const uint32_t lut_oscillator_increments[];
-extern const uint32_t lut_lorenz_rate[];
 extern const uint8_t wav_digits[];
 extern const int16_t wav_sine[];
 extern const int16_t wav_fold_power[];
@@ -95,8 +94,6 @@ extern const int16_t wav_overdrive[];
 #define LUT_ENV_INCREMENTS_SIZE 257
 #define LUT_OSCILLATOR_INCREMENTS 2
 #define LUT_OSCILLATOR_INCREMENTS_SIZE 97
-#define LUT_LORENZ_RATE 3
-#define LUT_LORENZ_RATE_SIZE 257
 #define WAV_DIGITS 0
 #define WAV_DIGITS_SIZE 36824
 #define WAV_SINE 0

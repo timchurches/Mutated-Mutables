@@ -565,7 +565,7 @@ class Lorenz {
   }
 
   inline void set_rate(uint16_t rate) {
-    rate_ = rate >> 8;
+    rate_ = rate;
   }
 
   inline void set_attractor(AttractorType attractor) {
@@ -626,7 +626,7 @@ class Lorenz {
   // Attractor parameters, 8.24, derived from knob 4.
   uint16_t shape_;
   int32_t lorenz_rho_;
-  int32_t lorenz_dt_scale_;  // 28 / rho, 16.16: keeps the speed constant.
+  int32_t lorenz_dt_scale_;  // sqrt(28 / rho), 16.16: keeps the speed constant.
   int32_t rossler_c_;
   int32_t thomas_b_;
   int32_t halvorsen_angle_;  // 32-bit phase, 0 to 1/3 turn.

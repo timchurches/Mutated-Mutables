@@ -814,9 +814,9 @@ const int32_t kLorenzSigma = 10;  // integer
 const int32_t kLorenzBeta = FIX24(8.0 / 3.0);
 const int64_t kLorenzRhoMin = FIX24(25.0);
 const int64_t kLorenzRhoRange = FIX24(20.0);
-// The integration step is scaled by kLorenzRhoReference / rho: this keeps
-// Euler integration stable at large rho, and the speed roughly constant.
-const int64_t kLorenzRhoReference = FIX24(28.0);
+// The loop frequency grows as ~sqrt(rho): time is scaled by
+// sqrt(kLorenzRhoReference / rho) to keep it independent of rho.
+const int32_t kLorenzRhoReference = 28;
 
 // Rossler: dx/dt = -(y + z), dy/dt = x + ay, dz/dt = b + z (x - c)
 // c goes from 2.5 (period 1) to 8, through period doubling (~3.5, ~4) to
@@ -845,6 +845,29 @@ const int64_t kThomasRadiansToPhase = 2670177;
 // increments round to zero and the state freezes. Integration time is thus
 // accumulated until it reaches this minimum step (2^-13).
 const int32_t kAttractorMinStep = 1 << 11;
+
+// Attractor time per cycle of the standard LFO's frequency, in 16.16 units
+// of 1/256: the rate knob follows the standard LFO (0.03 to 160 Hz), with
+// the attractor's average peak rate on output 1 matching the LFO frequency.
+// Calibrated in simulation.
+const uint32_t kAttractorTimePerCycle[ATTRACTOR_LAST] = {
+  238,   // Lorenz (at rho = 28)
+  1480,  // Rossler
+  252,   // Halvorsen
+  3346,  // Thomas, at b = 0.175. Between 0.7x and 1.3x elsewhere: the
+         // number of peaks per loop changes with the regime.
+};
+
+// Largest accurate Heun step for each system. At dt 0.04, Halvorsen diverges
+// and Rossler lands in the wrong regime (e.g. chaotic instead of period 5 at
+// c = 4.7); Lorenz and Thomas stay accurate up to 0.045 and 0.16. Only
+// Rossler reaches its limit, in the top octave of the rate knob (~83 Hz).
+const int32_t kAttractorMaxStep[ATTRACTOR_LAST] = {
+  FIX24(0.045),
+  FIX24(0.02),
+  FIX24(0.02),
+  FIX24(0.16),
+};
 
 // Any state variable beyond this magnitude means the integration has
 // diverged (8.24 fixed point saturates at +/-128). Lorenz z reaches ~93 at
@@ -951,6 +974,25 @@ int16_t Lorenz::ComputeSample() const {
   return sample * level_ >> 15;
 }
 
+// floor(sqrt(x)), bit by bit.
+static uint32_t SquareRoot(uint32_t x) {
+  uint32_t root = 0;
+  uint32_t bit = 1UL << 30;
+  while (bit > x) {
+    bit >>= 2;
+  }
+  while (bit) {
+    if (x >= root + bit) {
+      x -= root + bit;
+      root = (root >> 1) + bit;
+    } else {
+      root >>= 1;
+    }
+    bit >>= 2;
+  }
+  return root;
+}
+
 void Lorenz::set_shape(uint16_t value) {
   // Called on every Configure(): skip the divisions if nothing changed.
   if (value != shape_) {
@@ -961,9 +1003,11 @@ void Lorenz::set_shape(uint16_t value) {
 void Lorenz::ApplyShape(uint16_t value) {
   shape_ = value;
   lorenz_rho_ = kLorenzRhoMin + (kLorenzRhoRange * value >> 16);
-  // 28 / rho in 16.16, computed from 8.8 values (32-bit division only).
-  lorenz_dt_scale_ = static_cast<int32_t>(kLorenzRhoReference >> 16 << 16) / \
-      static_cast<int32_t>(lorenz_rho_ >> 16);
+  // sqrt(28 / rho) in 16.16: 28 / rho in 2.30 (from 8.8 values, 32-bit
+  // division only), whose square root is in 1.15.
+  uint32_t ratio = (static_cast<uint32_t>(kLorenzRhoReference << 8) << 18) /
+      static_cast<uint32_t>(lorenz_rho_ >> 16) << 12;
+  lorenz_dt_scale_ = static_cast<int32_t>(SquareRoot(ratio) << 1);
   rossler_c_ = kRosslerCMin + (kRosslerCRange * value >> 16);
   thomas_b_ = kThomasBMax - (kThomasBRange * value >> 16);
   // 0 to 1/3 turn.
@@ -1071,28 +1115,12 @@ void Lorenz::Derivatives(const int32_t* s, int32_t* d) const {
 }
 
 bool Lorenz::Step(int32_t dt) {
-  // Per-attractor time scaling. A step covers 2 samples at high rates, so dt
-  // reaches 0.04 before scaling.
-  switch (attractor_) {
-    case ATTRACTOR_LORENZ:
-      // Keeps the speed roughly independent of rho. Accurate up to dt 0.045.
-      dt = static_cast<int32_t>(
-          static_cast<int64_t>(dt) * lorenz_dt_scale_ >> 16);
-      break;
-    case ATTRACTOR_ROSSLER:
-    case ATTRACTOR_HALVORSEN:
-      // At dt 0.04, Halvorsen diverges and Rossler lands in the wrong
-      // regime (e.g. chaotic instead of period 5 at c = 4.7). Accurate at
-      // 0.02.
-      dt >>= 1;
-      break;
-    case ATTRACTOR_THOMAS:
-      // Thomas evolves much more slowly than the other systems. Heun
-      // integration stays accurate up to the resulting dt of 0.16.
-      dt <<= 2;
-      break;
-    default:
-      break;
+  if (attractor_ == ATTRACTOR_LORENZ) {
+    dt = static_cast<int32_t>(
+        static_cast<int64_t>(dt) * lorenz_dt_scale_ >> 16);
+  }
+  if (dt > kAttractorMaxStep[attractor_]) {
+    dt = kAttractorMaxStep[attractor_];
   }
 
   // Heun's method (explicit trapezoidal rule): an Euler predictor, then the
@@ -1129,7 +1157,15 @@ bool Lorenz::Step(int32_t dt) {
 }
 
 void Lorenz::Process(const GateFlags* gate_flags, int16_t* out, size_t size) {
-  int32_t dt_per_sample = static_cast<int32_t>(lut_lorenz_rate[rate_]);
+  // Same frequency curve as the standard LFO.
+  uint32_t a = lut_lfo_increments[rate_ >> 8];
+  uint32_t b = lut_lfo_increments[(rate_ >> 8) + 1];
+  uint32_t increment = a + ((b - a) >> 1) * (rate_ & 0xff) / 128;
+  // An increment of 2^32 is one cycle per sample: attractor time per sample
+  // (8.24) = increment * time per cycle / 2^8.
+  int32_t dt_per_sample = static_cast<int32_t>(
+      static_cast<uint64_t>(increment) *
+      kAttractorTimePerCycle[attractor_] >> 16);
   while (size--) {
     if (*gate_flags++ & GATE_FLAG_RISING) {
       Reset();
